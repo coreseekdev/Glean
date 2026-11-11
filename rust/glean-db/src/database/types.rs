@@ -67,7 +67,14 @@
 //     Option<(Fid, FactSet)> }> } — merge wrNextId + wrCommit into ONE lock
 //     ... LOCK ORDER: DB lifecycle lock -> Writing lock". FOLLOWED:
 //     `Writing.wr_state: Mutex<WriteState>` with `wr_next_id`/`wr_commit`
-//     inside (source names preserved as the fields of `WriteState`).
+//     inside (source names preserved as the fields of `WriteState`), plus
+//     the Rust-only `wr_state_changed: Condvar` companion added by row 112
+//     (Batch.hs:237-241's `readTVar wrCommit; Just{} -> retry` is RULEBOOK
+//     §2's STM-retry row — "the guarding Mutex group gets a Condvar"). The
+//     row's non-blocking-peek clause is row 112's divergence to flag (see
+//     that file's INVENTORY block); this file only supplies the primitive.
+//     `Writing.wr_lock` is the `wrLock :: Mutex (WriteLock ())` (:80) and
+//     stays where it was.
 //   * inventory.tsv:35 — `Database/Write/Queue.hs / WriteQueue / STM queue
 //     + batch coalescing`: "mpsc channel + Mutex<BatchState>; commit
 //     boundary preserves wrNextId monotonicity". DIVERGED / FLAGGED: the
@@ -285,7 +292,7 @@
 //     logger.rs (row 106), or the Step-4 kit. This is the Tracer precedent
 //     (config.rs:395-430): an external type with no manifest unit gets a
 //     local sketch + a port todo, not an invented module.
-//   * `Tracer<A>` — imported from config.rs:411 (the only sketch), not
+//   * `Tracer<A>` — imported from config.rs:486 (the only sketch), not
 //     re-declared here. Control.Trace has no manifest unit.
 //
 // ---------------------------------------------------------------------------
@@ -1086,6 +1093,15 @@ impl DatabaseOps for SomeDatabaseOps {
 /// then bumps wrNextId (:249), and the finish path (Finish.hs:83) clears
 /// writing under the DB lock. The source names are preserved as the public
 /// fields of [`WriteState`].
+///
+/// `wr_state_changed` is the Condvar PAIRED with `wr_state` (Rust-only; the
+/// row-34 sketch names no Condvar, RULEBOOK §2's STM-retry row mandates one
+/// for `retry`). It is notified on every `wr_commit` transition: the
+/// `Just{} -> retry` of Batch.hs:239-240 parks writers until the commit in
+/// flight clears `wr_commit` (Batch.hs:245), so the CLEAR is the transition
+/// waiters need; the `Some` store (Batch.hs:241) notifies too because a
+/// notify with no waiter is free. The same pairing shape as
+/// [`WriteQueue::write_queue_changed`].
 pub struct Writing {
     /// `wrLock :: Mutex (WriteLock ())` (:80). The unit-102 mutex reading:
     /// the `Mutex` newtype dissolves to `std::sync::Mutex`.
@@ -1093,6 +1109,10 @@ pub struct Writing {
 
     /// The merged `wrNextId` + `wrCommit` lock (row 34).
     pub wr_state: Mutex<WriteState>,
+
+    /// The Condvar paired with `wr_state` (Rust-only, row 34 / RULEBOOK §2's
+    /// STM-retry image). See the struct doc.
+    pub wr_state_changed: Condvar,
 
     /// `wrLookupCache :: LookupCache` (:86). Not Clone (an owned C++
     /// handle); `Writing` is moved into its `Arc`, never copied.
@@ -1114,6 +1134,11 @@ pub struct Writing {
 /// Invariant (the source's two-phase commit): `wr_commit` is `Some((id,
 /// facts))` only while a commit is in progress; `wr_next_id` is the first
 /// free id of the pipeline and never decreases (Batch.hs:245-249).
+///
+/// The two fields are STM-coupled in the source (one transaction at
+/// Batch.hs:237-245 checks `wrCommit` and stores it), which is why they
+/// share [`Writing::wr_state`]; the retry that transaction performs when
+/// `wrCommit` is `Some` is [`Writing::wr_state_changed`]'s wait predicate.
 pub struct WriteState {
     /// `wrNextId :: IORef Fid` (:83).
     pub wr_next_id: Fid,

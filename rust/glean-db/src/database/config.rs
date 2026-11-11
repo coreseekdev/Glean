@@ -142,8 +142,9 @@
 //   * serde::de::DeserializeOwned / serde_json — the image of
 //     Thrift.Protocol.JSON.deserializeJSON (hsthrift, external; see
 //     Thrift/Util.hs:30-36 for loadJSON's error text).
-//   * Control.Trace (Tracer) — external hsthrift package, NO manifest unit.
-//     See the local Tracer sketch below (one port todo).
+//   * Control.Trace (Tracer, traceMsg, ExitCase) — external hsthrift
+//     package, NO manifest unit. See the local Tracer image below (both
+//     halves; the trace half landed with row 112, its first consumer).
 //   * Util.IO (listDirectoryRecursive) and Paths_glean (getDataDir) —
 //     external/generated, NO manifest unit. See the local sketches below
 //     (one port todo each).
@@ -204,7 +205,9 @@
 //     Owner: Step-4 crate wiring (it picks the single crate); do not move
 //     this file's import.
 //   * rows 112/116/125 (write/batch.rs, writes.rs, backup.rs) call traceMsg;
-//     this file's Tracer only carries the log half — see the port todo.
+//     row 112 (SHIPPED) is the first, and its consumption is what fixed this
+//     file's trace half: `Tracer<A>`, `ExitCase`, `EndTrace` and
+//     `trace_msg`. Rows 116/125 consume the same free function.
 //
 // ---------------------------------------------------------------------------
 // DIVERGENCES (deliberate; no inventory row governs them)
@@ -273,6 +276,21 @@
 //      Haskell's IOException Show also carries the path and the failing
 //      function ('openFile: ...'), which cannot be reproduced without
 //      re-wrapping the error at every read site.
+//  11. Tracer's trace half erases the `ExitCase` SUCCESS PAYLOAD:
+//      Control.Trace's `traceMsg_ :: forall a. msg -> IO (ExitCase a ->
+//      IO ())` is a rank-2 field, and Rust cannot store one generically, so
+//      `ExitCase::Success` carries nothing (see `ExitCase`). Evidence that
+//      nothing observable is lost: no in-tree tracer reads it — hsthrift's
+//      VLog `renderExitCase` matches `ExitCaseSuccess {}` empty and renders
+//      a bare space (hsthrift/common/util/Control/Trace/VLog.hs:44-47, the
+//      same match at :76-88). `ExitCase::Abort` is kept for surface parity
+//      but never constructed: a Rust panic is not caught and mapped to an
+//      `ExitCase` (the try_bracket-deferral precedent, backend/types.rs:725),
+//      and because `trace_msg` is not RAII a panic through the action also
+//      skips the end action (no END/FAILED trace line).
+//      CONSEQUENCE: no Rust consumer can be generic over the success value;
+//      a future one adds the parameter then (consumer-extension rule, RULE
+//      §4 B4).
 //
 // ---------------------------------------------------------------------------
 // EXPORT MAPPING (source export list :10-49)
@@ -317,6 +335,10 @@
 // EXTRA PUBLIC SURFACE (Rust-only, justified):
 //   * Tracer, Tracer::combine, Tracer::default — Control.Trace is external
 //     hsthrift with no manifest unit; cfg_tracer needs the type.
+//   * trace_msg, ExitCase, EndTrace — Control.Trace.Core's `traceMsg` export
+//     (:17, :55-58) and its `ExitCase`-shaped end action: row 112 (SHIPPED)
+//     is the first consumer (Batch.hs:342-346), rows 116/125 follow
+//     (DIVERGENCES 11).
 //   * SchemaError — the Rust image of the exceptions this file throws
 //     (DIVERGENCES 10); callers must be able to name the error.
 //   * DataStore::with_storage — the callable form of the erased
@@ -388,45 +410,177 @@ use crate::logger::server::{GleanServerLogger, NullGleanServerLogger};
 // resolves.
 use crate::database::types::Storage;
 
+/// 'ExitCase a' from Control.Monad.Catch (re-used by Control.Trace's
+/// '@traceMsg_@') — ASSUMED IMAGE with the SUCCESS PAYLOAD ERASED.
+///
+/// The Haskell type is `ExitCase a = ExitCaseSuccess a | ExitCaseException
+/// SomeException | ExitCaseAbort` (the `exceptions` package, re-exported by
+/// hsthrift's Control.Trace.Core:26-31). Rust cannot store a
+/// `forall a. msg -> IO (ExitCase a -> IO ())` field (the source's rank-2
+/// `traceMsg_`), so the payload is DROPPED here: `Success` carries nothing.
+///
+/// EVIDENCE THAT NOTHING IS LOST IN THIS TREE: no in-tree tracer reads the
+/// success payload. The only tracer implementations are hsthrift's VLog
+/// ones, and their `renderExitCase` matches `ExitCaseSuccess {}` with an
+/// empty pattern and renders a bare space
+/// (hsthrift/common/util/Control/Trace/VLog.hs:44-47, and the same match at
+/// :76-88 in `vlogTracer`; the hsthrift package is external to this tree, so
+/// these cites are against the pinned build copy under ~/glean-build).
+/// A future consumer that needs the value can add
+/// a generic parameter then — this is a YAGNI-erasure, not a semantic loss.
+///
+/// `Abort` is kept for surface parity even though nothing constructs it: the
+/// panic/unwind leg of the source's `generalBracket` is not modelled
+/// (Rust panics are not caught and converted to `ExitCase`; the same
+/// deferral as backend/types.rs's `try_bracket` note).
+///
+/// `Copy` is load-bearing for `Tracer::combine`: the source's composed
+/// release is `\res -> end2 res >> end1 res` (Core.hs:70-73), i.e. the SAME
+/// `ExitCase` value is handed to both halves — the Haskell shares one
+/// immutable value, and a `Copy` enum of a reference is its Rust image.
+#[derive(Clone, Copy)]
+pub enum ExitCase<'a> {
+    /// 'ExitCaseSuccess a' — payload erased (see the type doc).
+    Success,
+    /// 'ExitCaseException SomeException' — the exception is BORROWED, not
+    /// boxed: the caller still has to rethrow the same error value, and the
+    /// Haskell rethrows the same `SomeException` object it passed here. The
+    /// `Send + Sync` bounds are the tree's uniform exception image (`Exc`,
+    /// open.rs:557).
+    Exception(&'a (dyn std::error::Error + Send + Sync)),
+    /// 'ExitCaseAbort' — kept for parity; never constructed (see above).
+    Abort,
+}
+
+/// The action `traceMsg_` returns: 'ExitCase a -> IO ()' with the payload
+/// erased and the `ExitCase` lifetime abstracted.
+///
+/// `for<'a>` is what makes ONE boxed action callable with any
+/// `ExitCase<'a>` — the rank-2 field of the source record, lifted into the
+/// trait-object bound (a plain `Box<dyn FnOnce(ExitCase<'_>)>` would bind a
+/// single lifetime at the construction site).
+pub type EndTrace = Box<dyn for<'a> FnOnce(ExitCase<'a>) + Send>;
+
 /// 'Tracer msg' from Control.Trace.Core (:44-50) — ASSUMED IMAGE.
 ///
 /// Control.Trace is an external hsthrift package with NO manifest unit
 /// (hsthrift/common/util/Control/Trace/Core.hs:44-50). The source record has
 /// two halves: 'logMsg_ :: msg -> IO ()' and
-/// 'traceMsg_ :: msg -> IO (ExitCase a -> IO ())', with Monoid/Semigroup
-/// (:63-75) and Contravariant. Only the log half is modelled: no translated
-/// consumer calls traceMsg yet (rows 112/116/125 own those sites) and
-/// ExitCase has no image in this tree.
+/// 'traceMsg_ :: forall a. HasCallStack => msg -> IO (ExitCase a -> IO ())',
+/// with Monoid/Semigroup (:63-74) and Contravariant (:60-61). BOTH halves
+/// are modelled here as named private fields; the trace half's payload
+/// erasure is [`ExitCase`]'s documented divergence.
 ///
-/// CROSS-REFERENCE: database/trace.rs:100-105 records the same facts (an
-/// earlier revision of that comment wrongly placed Tracer in a future
-/// 'util/trace.rs', row 84): row 84 (Util/Trace.hs) shipped WITHOUT Tracer
-/// — it is Glean.Util.Trace's Listener — and Control.Trace has no manifest
-/// unit at all. This sketch is Tracer's only home until Step 4 decides one.
-// TODO(port): add the traceMsg_ half (and its ExitCase image) before rows
-// 112/116/125 land; owner: the first unit that consumes traceMsg, or the
-// Step-4 wiring that gives Control.Trace a home. This sketch lives here
-// because Config.hs:209 is the first consumer; database/types.rs (row 104)
-// may import it from here until a real home exists.
-pub struct Tracer<A: 'static>(Arc<dyn Fn(&A) + Send + Sync>);
+/// FIELD PRIVACY: the source exports `Tracer (..)`, i.e. the two record
+/// fields `logMsg_`/`traceMsg_` are readable from outside too. The port
+/// keeps them private and exposes [`Tracer::combine`], [`Tracer::default`]
+/// and the free [`trace_msg`] — no in-tree consumer reads a field directly
+/// (the two consumers are `Config.hs:209` and `Types.hs:301`, which only
+/// store a `Tracer GleanTrace`), and a public field would freeze the erased
+/// shapes forever.
+///
+/// CROSS-REFERENCE (RULE §4 B4, consumer-extension): database/trace.rs:100-105
+/// records the first sketch (`Tracer` belongs to no manifest unit; row 84 /
+/// Util/Trace.hs shipped WITHOUT it). database/write/batch.rs (row 112) is
+/// the FIRST consumer to call `traceMsg` and therefore the extension below
+/// (`ExitCase`, `EndTrace`, `trace_msg`, the trace field) — recorded here
+/// and cross-referenced there.
+pub struct Tracer<A: 'static> {
+    /// 'logMsg_ :: msg -> IO ()' (Core.hs:46).
+    log_msg: Arc<dyn Fn(&A) + Send + Sync>,
+    /// 'traceMsg_ :: msg -> IO (ExitCase a -> IO ())' (Core.hs:48-49),
+    /// payload erased — see [`ExitCase`].
+    trace_msg: Arc<dyn Fn(&A) -> EndTrace + Send + Sync>,
+}
 
 impl<A: 'static> Tracer<A> {
-    /// 'instance Semigroup (Tracer msg)' (Core.hs:66-75): log through both,
-    /// left then right.
+    /// 'instance Semigroup (Tracer msg)' (Core.hs:66-74): log through both,
+    /// left then right; trace through both, and compose the end actions in
+    /// the source's RELEASE order —
+    /// 'return (\res -> end2 res >> end1 res)' (:70-73), i.e. clear the
+    /// SECOND tracer's trace first.
     pub fn combine(self, other: Self) -> Self {
-        let first = self.0;
-        let second = other.0;
-        Tracer(Arc::new(move |msg: &A| {
-            first(msg);
-            second(msg);
-        }))
+        let first_log = self.log_msg;
+        let second_log = other.log_msg;
+        let first_trace = self.trace_msg;
+        let second_trace = other.trace_msg;
+        Tracer {
+            log_msg: Arc::new(move |msg: &A| {
+                first_log(msg);
+                second_log(msg);
+            }),
+            trace_msg: Arc::new(move |msg: &A| {
+                // acquire: 'end1 <- traceMsg_ l1 msg; end2 <- traceMsg_ l2
+                // msg' (:69-71) — left then right.
+                let end1 = first_trace(msg);
+                let end2 = second_trace(msg);
+                let end: EndTrace = Box::new(move |res: ExitCase<'_>| {
+                    // release: 'end2 res >> end1 res' (:72).
+                    end2(res);
+                    end1(res);
+                });
+                end
+            }),
+        }
     }
 }
 
 impl<A: 'static> Default for Tracer<A> {
-    /// 'mempty = Tracer (\_ -> pure ()) ...' (Core.hs:63-64).
+    /// 'mempty = Tracer (\_ -> pure ()) (const $ pure $ const $ pure ())'
+    /// (Core.hs:63-64) — both halves no-ops.
     fn default() -> Self {
-        Tracer(Arc::new(|_: &A| {}))
+        Tracer {
+            log_msg: Arc::new(|_: &A| {}),
+            trace_msg: Arc::new(|_: &A| Box::new(|_: ExitCase<'_>| {})),
+        }
+    }
+}
+
+/// 'traceMsg :: (HasCallStack, MonadTrace m) => Tracer msg -> msg -> m a ->
+/// m a' (Control.Trace.Core:55-58):
+///
+/// * traceMsg logger msg act =
+/// *   bracketM (traceMsg_ logger msg) id (const act)
+///
+/// `bracketM` is `generalBracket` (Core.hs:100-113): acquire first, run the
+/// action, then release with the `ExitCase` — `Success` on the `Ok` path or
+/// `Exception e` on the `Err` path. The release runs on either outcome, so
+/// the returned `Result` is unchanged by the trace.
+///
+/// RULEBOOK §2's exception model: the source's `m a` action throws, the port
+/// returns `Result`; `E: Error + Send + Sync + 'static` is what
+/// [`ExitCase::Exception`]'s borrowed payload needs (`&e` unsizes to
+/// `&(dyn Error + Send + Sync)`), and every in-tree error type already has
+/// those bounds (`OpenError::Other(Box<dyn Error + Send + Sync>)`,
+/// open.rs:557 and :610).
+///
+/// DELIBERATE SCOPE: a Rust PANIC through `action` is not caught, so
+/// `ExitCase::Abort` is never delivered (see [`ExitCase`]); the source's
+/// `bracketM` would deliver `ExitCaseAbort` from its `mask`/`generalBracket`
+/// machinery.
+pub fn trace_msg<A: 'static, T, E, F>(
+    tracer: &Tracer<A>,
+    msg: &A,
+    action: F,
+) -> Result<T, E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+    F: FnOnce() -> Result<T, E>,
+{
+    // acquire: 'traceMsg_ logger msg' — the begin-log plus the end action.
+    let end = (tracer.trace_msg)(msg);
+    match action() {
+        Ok(value) => {
+            // release `(id a (ExitCaseSuccess a))`.
+            end(ExitCase::Success);
+            Ok(value)
+        }
+        Err(e) => {
+            // release `(id a (ExitCaseException ex))` — the SAME exception
+            // value is rethrown below (the borrow, not a copy).
+            end(ExitCase::Exception(&e));
+            Err(e)
+        }
     }
 }
 
@@ -1471,22 +1625,26 @@ fn get_data_dir() -> String {
 // the private helpers are private here. Nothing in the source is unported.
 //
 // Marker breakdown:
-//   * SEVEN port todos:
+//   * SIX port todos:
 //       1. the Storage enum forward reference (row 104 owns it);
 //       2. the Send + Sync question on the withStorage payload — NOT enforced
 //          by this file's signature; rows 71/104 own Memory's !Send posture;
-//       3. the Tracer traceMsg_/ExitCase half and its eventual home;
-//       4. getDataDir (cabal-generated, no unit; the current body is a stub);
-//       5. listDirectoryRecursive (external Util.IO, no unit);
-//       6. the optparse surface of options (help/usage/exit codes/internal);
-//       7. the SchemaLocation owner conflict with default_configs.rs:92
+//       3. getDataDir (cabal-generated, no unit; the current body is a stub);
+//       4. listDirectoryRecursive (external Util.IO, no unit);
+//       5. the optparse surface of options (help/usage/exit codes/internal);
+//       6. the SchemaLocation owner conflict with default_configs.rs:92
 //          (Step-4 crate wiring).
+//     (The Tracer trace-half todo that used to sit between 2 and 3 was
+//     DISCHARGED by row 112 — the trace field, ExitCase, EndTrace and
+//     trace_msg are implemented; the items below 3 renumbered.)
 //   * Zero source-defect reproductions: the two 'error' calls keep their
 //     exact messages as panics (RULE §2), which is a mapping, not a defect.
 //   * Zero performance deferrals.
 //   * Zero inventory divergences: rows 441-443 (eager reads), the two
 //     strict-eager-reads group rows that repeat those sites, and row 125
-//     (CPP deletion) are followed.
+//     (CPP deletion) are followed. The Tracer trace-half payload erasure is
+//     a Rust-only type-system divergence (DIVERGENCES 11), not an inventory
+//     one — Control.Trace has no manifest unit and no row names it.
 //   * Zero unsafe blocks (no FFI in this file).
 //
-// PORT STATUS: confidence=medium todos=7
+// PORT STATUS: confidence=medium todos=6

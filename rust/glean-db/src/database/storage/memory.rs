@@ -138,7 +138,10 @@
 //      therefore does NOT make this backend thread-safe; it only gives
 //      append its &mut. No unsafe impl is added (a handle that cannot be
 //      shared cannot race). The consequence for the shared Env is the open
-//      item recorded above the Memory struct.
+//      item recorded above the Memory struct. `CanLookup::with_lookup` does
+//      NOT hold the mutex across its callback: the write path commits from
+//      inside the lookup bracket (Batch.hs:136-157) and a non-reentrant
+//      Mutex would self-deadlock (the row-112 fix at that impl).
 //   3. `return (error "...")` (:120-129) is a LAZY exception in Haskell: the
 //      thunk is returned and blows up when forced. Rust has no laziness, so
 //      these methods panic when called. The messages are byte-identical
@@ -397,11 +400,30 @@ impl Storage for Memory {
 
 impl CanLookup for Database {
     /// 'withLookup = withLookup . dbFacts' (:89).
+    ///
+    /// The `facts` mutex is NOT held across `f` (row-112 fix, 2026-11-11).
+    /// The write path runs `DatabaseOps::commit` — which takes this same
+    /// mutex — from INSIDE the `readDatabase` lookup bracket
+    /// (Batch.hs:136-157), and `std::sync::Mutex` is not reentrant, so a
+    /// guard held across `f` self-deadlocks every Memory-backend write (and
+    /// the nested `readDatabase` at Batch.hs:81). The source has no such
+    /// hazard: `dbFacts :: FactSet` is an unguarded field (Memory.hs:41,
+    /// :89) and `commit` appends to it without a lock (:107). This is sound
+    /// here because the backend is `!Send + !Sync` (DIVERGENCES 2): no other
+    /// thread can reach the FactSet while the pointer is out, and the
+    /// object's address is stable inside `Arc<MemoryDb>` for the whole
+    /// borrow, so the raw `Lookup*` stays valid after the guard drops.
     fn with_lookup<T, E: From<FfiError>>(
         &self,
         f: impl FnOnce(*mut c_void) -> Result<T, E>,
     ) -> Result<T, E> {
-        lock(&self.db.facts).with_lookup(f)
+        // Acquire the pointer only; `with_lookup` on the FactSet is the
+        // source's `withLookup . dbFacts` first half.
+        let ptr = {
+            let facts = lock(&self.db.facts);
+            facts.with_lookup(|ptr| Ok::<_, E>(ptr))?
+        };
+        f(ptr)
     }
 
     /// 'lookupName Database{..} = "memory:" <> repoToText dbRepo' (:88).

@@ -397,6 +397,13 @@
 //     is_async) -> Result<MVar<..>, EnqueueWriteError>` is the ONLY
 //     enqueue entry this file calls (Open.hs:769-770), inside
 //     `enqueue_batch_descriptors_from_database`.
+//   * crate::database::write::batch (row 112, SHIPPED) is this file's
+//     CONSUMER for two additive items, each documented at its site:
+//     `read_database_with_db` (the `readDatabase` bracket plus the `DB`
+//     handle that `checkWritable` needs after row 26 moved `odbWriting`
+//     behind the DB lock) and `impl From<DefineBatchError> for OpenError`
+//     (the `E` of `FactSet::rename_facts`, fact_set.rs:939). Both are
+//     Rust-only seams; neither changes an existing signature.
 //   * crate::database::catalog (row 54, SHIPPED): `read_meta` /
 //     `exists(&[Locality], repo)` / `db_failed(repo, impl Into<Box<..>>)` /
 //     `reset_failed` — all `Result<_, CatalogError>`. `db_failed` is the
@@ -500,6 +507,7 @@ use std::time::{Duration, Instant};
 
 use glean_core::ffi::FfiError;
 use glean_core::repo::text::show_repo;
+use glean_core::rts::foreign::define::DefineBatchError;
 use glean_core::rts::foreign::lookup::{
     first_free_id, with_can_lookup, CanLookup, Lookup,
 };
@@ -651,6 +659,24 @@ impl From<DbError> for OpenError {
 /// The FFI channel (`with_lookup`'s bound, the boundaries/ACL paths).
 impl From<FfiError> for OpenError {
     fn from(e: FfiError) -> Self {
+        OpenError::Other(Box::new(e))
+    }
+}
+
+/// SIBLING-UNIT SEAM (row 112).
+///
+/// `FactSet::rename_facts<E>` is generic over `E: From<FfiError> +
+/// From<DefineBatchError>` (fact_set.rs:939-948) because its two FFI legs
+/// merge through `?`: `FactSet::new` is `FfiError`-only and
+/// `define_batch` (define.rs:619; its error enum is :424-438) is
+/// `DefineBatchError`. Row 112 calls it
+/// with this module's single caller-frame channel `E = OpenError`, so the
+/// merge needs this impl. `DefineBatchError` is one of the exceptions
+/// `SomeException` models, so it boxes into `Other` exactly like `DbError`
+/// and `FfiError` above (its Display is the source's message text:
+/// define.rs:430-437).
+impl From<DefineBatchError> for OpenError {
+    fn from(e: DefineBatchError) -> Self {
         OpenError::Other(Box::new(e))
     }
 }
@@ -1298,6 +1324,48 @@ where
     F: Fn(&OpenDB, &Lookup) -> Result<T, OpenError>,
 {
     read_database_with_boundaries(env, repo, false, |odb, _bounds, lookup| f(odb, lookup))
+}
+
+/// SIBLING-UNIT SEAM (row 112) — `readDatabase` plus the `DB` handle.
+///
+/// WHY IT EXISTS: Batch.hs:137-138 needs BOTH the lookup
+/// (`readDatabase`'s `Lookup`) and `odbWriting` (Batch.hs:90-93
+/// `checkWritable`). Row 26 moved `odbWriting` out of `OpenDB` into
+/// `DbLifecycle` behind the `DB` lock (types.rs:1218-1232, the row-26
+/// divergence), so [`read_database`]'s `&OpenDB` no longer reaches it. The
+/// seam buys the `Arc<DB>` handle inside the SAME `readDatabase` bracket
+/// (one `acquireDB`/`releaseDB` pair, one lookup stack), not one lock hold:
+/// `with_open_database` releases `db_lifecycle` before running the action
+/// (open.rs:1120), so `check_writable`'s subsequent clone is a second lock
+/// hold. NARROW DIVERGENCE, row-26 consequence: the source's one STM read
+/// hands back an `OpenDB` whose `odbWriting` is the snapshot of that
+/// transaction; a concurrent `Finish` (Finish.hs:83) that clears
+/// `odbWriting` after the open snapshot but before the port's
+/// `check_writable` lock is observed here as a read-only DB. The reverse
+/// ordering (Finish after the clone) still proceeds with the captured
+/// `Writing`, as in the source. Splitting the check from the read would
+/// widen the window to the whole materialization/validation prefix; keeping
+/// it adjacent to the acquire is the faithful bound this shape allows.
+///
+/// SHAPE: exactly [`read_database_with_boundaries`]'s bracket
+/// (`with_open_database` -> `with_open_db_lookup` with `acl_enabled = false`,
+/// i.e. the flat non-ACL lookup `readDatabase` builds), with `F: Fn` because
+/// the downstream helpers require an `Fn` callback (`read_database_*`
+/// conventions). Rust-only: the source's `readDatabase env repo $ \odb
+/// lookup -> ...` closes over the whole `OpenDB` record, which row 26 split.
+pub fn read_database_with_db<T, F>(
+    env: &Env,
+    repo: &thrift::Repo,
+    f: F,
+) -> Result<T, OpenError>
+where
+    F: Fn(&Arc<DB>, &Arc<OpenDB>, &Lookup) -> Result<T, OpenError>,
+{
+    with_open_database(env, repo, |db, odb| {
+        with_open_db_lookup(env, repo, odb.as_ref(), false, |_odb, _bounds, lookup| {
+            f(db, odb, lookup)
+        })
+    })
 }
 
 /// 'readDatabaseWithBoundaries' (:223-232).
@@ -1959,6 +2027,9 @@ fn setup_writing(env: &Env, handle: &SomeDatabaseOps) -> Result<Writing, Exc> {
                 wr_next_id: next_id,
                 wr_commit: None,
             }),
+            // Rust-only Condvar companion of `wr_state` (row 34 / RULEBOOK
+            // §2's STM-retry row; row 112's Batch.hs:239-240 `retry`).
+            wr_state_changed: Condvar::new(),
             wr_lookup_cache: lookup_cache,
             wr_lookup_cache_anchor_name: Mutex::new(None),
             wr_queue: queue,
