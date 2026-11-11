@@ -361,6 +361,157 @@ pub mod sys {
 }
 
 // ---------------------------------------------------------------------------
+// SIBLING-UNIT SEAM (row 115) — the safe push wrappers
+// ---------------------------------------------------------------------------
+//
+// WHY THESE EXIST: glean/db/Glean/Write/JSON.hs calls the push family
+// DIRECTLY through hsthrift's `Util.FFI.invoke` (:180-181 for
+// glean_push_fact; :295-297, :302-303, :308-309, :312, :372, :380, :394,
+// :396, :399, :401, :423, :431, :433 for the glean_push_value_* family),
+// so a wrap.h error there is a CATCHABLE `FFIError` that the JSON writer
+// turns into a `Thrift.Exception`-shaped failure (or a `JSONError`, since
+// `withParsed`'s `handle` encloses the callback). RULE §3 confines `unsafe`
+// to glean-core/glean-storage wrappers, so glean-db must not name
+// `crate::rts::sys` itself; these nine functions are that boundary.
+//
+// DISPOSITION — RETURN `Err(FfiError)`, and the contrast with this file's
+// private `invoke_push` is DELIBERATE, not duplication:
+//   * `invoke_push` (below) implements the `encodeValue`/`encodeByteArray`
+//     path of RTS.hs (:77-96), whose caller is `rts::with_value` — the
+//     ROW-61 allocation-guard ruling makes an OOM there an ABORT, so a
+//     failure has no value to return and the helper aborts.
+//   * These wrappers implement the JSON-writer path, where the source's
+//     `invoke` throw is caught at the writer boundary (Writes.hs's
+//     tryAll / the per-batch error channel), so the failure must be an
+//     ordinary value. Aborting here would turn a bad JSON batch into a
+//     dead process.
+// Both read the same `sys` symbols and neither re-declares them — one
+// extern block, two dispositions, each documented at its own layer.
+//
+// The `Builder`/`&Builder` receivers mirror the source's handle discipline:
+// the Haskell's `Builder` is a bare `Ptr` (Builder.hs:28-29), so the
+// source's `Builder -> IO ()` signatures say nothing about mutability; the
+// port follows the shipped content-mutating convention (`&mut Builder` for
+// the value pushes — rts/set.rs's documented borrow rule — and `&Builder`
+// for [`push_fact`], which takes the destination and a clause handle and
+// mutates neither Rust value).
+
+/// `glean_push_fact` through `invoke`, catchably — `writeBatchFact`
+/// (Write/JSON.hs:178-181: `invoke $ glean_push_fact builder pid clause
+/// key_size`).
+///
+/// `key_size` is the clause builder's size measured after the KEY was
+/// pushed (:246), the split point `Fact::serialize` uses (ffi.cpp:802-811;
+/// the body's `CHECK_GE(clause->size(), key_size)` is a C++ CHECK — a
+/// structural abort inside C++, not a returned error).
+pub fn push_fact(
+    builder: &mut Builder,
+    pid: Pid,
+    clause: &Builder,
+    key_size: usize,
+) -> Result<(), FfiError> {
+    // `builder` is `&mut`: the C body APPENDS the clause to the destination
+    // buffer (`Fact::serialize`, ffi.cpp:802-811), so the Rust split must
+    // make destination/clause aliasing unrepresentable — with two `&Builder`s
+    // a safe caller could pass the same handle twice and the C++ would read
+    // a range of the buffer it is reallocating (use-after-free). `clause`
+    // stays `&Builder` (read-only: its bytes are copied out) — the
+    // `insert_builder`/`build_set` `&mut`-for-mutation, `&`-for-read rule.
+    //
+    // SAFETY: both handles are live non-null `Output*`s owned by their
+    // Builders for the whole call (`as_ptr` only borrows — builder.rs's
+    // SIBLING-UNIT CONTRACT forbids dereferencing or freeing them here); the
+    // mutable/shared split above guarantees they are distinct; and the pid
+    // crosses as `Pid`'s repr(transparent) i64 (types.rs). invoke reads and
+    // releases any wrap.h error string.
+    unsafe { invoke(|| sys::glean_push_fact(builder.as_ptr(), pid.0, clause.as_ptr(), key_size)) }
+}
+
+/// `glean_push_value_byte` through `invoke`, catchably (Write/JSON.hs:297,
+/// :415).
+pub fn push_value_byte(builder: &mut Builder, val: u8) -> Result<(), FfiError> {
+    // SAFETY: `builder.as_ptr()` is a live non-null handle and the push only
+    // appends `val` to its buffer (ffi.cpp:680-682), leaving the handle
+    // owned by the Builder; invoke's contract covers the returned pointer.
+    unsafe { invoke(|| sys::glean_push_value_byte(builder.as_ptr(), val)) }
+}
+
+/// `glean_push_value_nat` through `invoke`, catchably (:295, :416).
+pub fn push_value_nat(builder: &mut Builder, val: u64) -> Result<(), FfiError> {
+    // SAFETY: as push_value_byte — live builder, append-only call
+    // (ffi.cpp:689-691).
+    unsafe { invoke(|| sys::glean_push_value_nat(builder.as_ptr(), val)) }
+}
+
+/// `glean_push_value_string` through `invoke`, catchably (:299, :417).
+///
+/// `data` is the string's live bytes: the C body mangles exactly `size`
+/// bytes (ffi.cpp:705-711), so the slice IS the bound (set.rs's
+/// `insert_bytes_rts_set` precedent); an empty slice writes the
+/// terminator only.
+pub fn push_value_string(builder: &mut Builder, data: &[u8]) -> Result<(), FfiError> {
+    // SAFETY: `builder` is live; `data.as_ptr()/len()` are one live borrow
+    // the C++ copies from (no pointer is stored across the call).
+    unsafe {
+        invoke(|| {
+            sys::glean_push_value_string(
+                builder.as_ptr(),
+                data.as_ptr() as *const c_void,
+                data.len(),
+            )
+        })
+    }
+}
+
+/// `glean_push_value_bytes` through `invoke`, catchably (the byte-array
+/// arms: :303, :309).
+pub fn push_value_bytes(builder: &mut Builder, data: &[u8]) -> Result<(), FfiError> {
+    // SAFETY: as push_value_string; the body copies `size` bytes
+    // (ffi.cpp:684-687) and size 0 is a no-op (binary.h:372-377).
+    unsafe {
+        invoke(|| {
+            sys::glean_push_value_bytes(
+                builder.as_ptr(),
+                data.as_ptr() as *const c_void,
+                data.len(),
+            )
+        })
+    }
+}
+
+/// `glean_push_value_array` through `invoke`, catchably (:302, :308, :312,
+/// :418) — the length prefix of an array.
+pub fn push_value_array(builder: &mut Builder, size: usize) -> Result<(), FfiError> {
+    // SAFETY: as push_value_byte — the body packs `size` into the buffer
+    // (ffi.cpp:693-695).
+    unsafe { invoke(|| sys::glean_push_value_array(builder.as_ptr(), size)) }
+}
+
+/// `glean_push_value_set` through `invoke`, catchably (:419) — the length
+/// prefix of a set whose elements were deduplicated by the rts-set units.
+pub fn push_value_set(builder: &mut Builder, size: usize) -> Result<(), FfiError> {
+    // SAFETY: as push_value_byte — the body packs `size` into the buffer
+    // (ffi.cpp:697-699).
+    unsafe { invoke(|| sys::glean_push_value_set(builder.as_ptr(), size)) }
+}
+
+/// `glean_push_value_selector` through `invoke`, catchably (the sum/enum/
+/// maybe/bool arms: :372, :394, :396, :399, :401, :423, :431, :433).
+pub fn push_value_selector(builder: &mut Builder, selector: usize) -> Result<(), FfiError> {
+    // SAFETY: as push_value_byte — the body packs the selector
+    // (ffi.cpp:701-703).
+    unsafe { invoke(|| sys::glean_push_value_selector(builder.as_ptr(), selector)) }
+}
+
+/// `glean_push_value_fact` through `invoke`, catchably (:380, :391) — a
+/// reference to a fact id from inside a term.
+pub fn push_value_fact(builder: &mut Builder, fact: Fid) -> Result<(), FfiError> {
+    // SAFETY: as push_value_byte — `fact.0` crosses as the repr(transparent)
+    // i64 the C ABI takes (ffi.cpp:713-715).
+    unsafe { invoke(|| sys::glean_push_value_fact(builder.as_ptr(), fact.0)) }
+}
+
+// ---------------------------------------------------------------------------
 // Encoding: Value -> C++ Builder (RTS.hs:72-102)
 // ---------------------------------------------------------------------------
 
@@ -1160,17 +1311,21 @@ fn decode_value(dec: &mut Decoder<'_>, ty: &Rep<Pid>) -> Result<Value, DecodeErr
 //     fromIntegral-wrap-to-empty-array in decode_value are faithful
 //     behaviours, not defects; the A7 restoration of demangle's unsafe
 //     signature is an A7 mandate, flagged above, not a bug reproduction.
-// SAFETY marker count: 23 unsafe blocks, each carrying an inline safety
+// SAFETY marker count: 32 unsafe blocks, each carrying an inline safety
 // comment — encode 9 (six pushes in encode_value + the two in
-// encode_byte_array + invoke_push's `invoke`), refs 2 (from_raw's slice
-// read; demangle's extern call), decode 12 (with_decoder's `add`; dffi's
+// encode_byte_array + invoke_push's `invoke`), row-115 seam 9 (one per
+// `push_*` wrapper: push_fact, push_value_byte/nat/string/bytes/array/
+// set/selector/fact), refs 2 (from_raw's slice read; demangle's extern
+// call), decode 12 (with_decoder's `add`; dffi's
 // invoke + assume_init; dffi2's invoke + assume_init; d_trusted_string_ref's
 // extern call; d_byte_string_ref's invoke + from_raw; d_bytes' invoke +
 // adopt; d_string's adopt; adopt_malloced_bytes' transfer call). The
 // `pub mod sys` `unsafe extern` block is a declaration, not an operation
 // (bytecode.rs precedent), so it is not counted; `unsafe fn` from_raw /
 // demangle / adopt_malloced_bytes additionally carry doc-level safety
-// contracts.
+// contracts. The 9 seam blocks are a SIBLING-UNIT addition (row 115's
+// glean-db consumer); no other marker class changed — the trailer below
+// (no port TODOs) is unchanged.
 // Coverage: every export of the Haskell module has a Rust counterpart —
 // Fid(..)/lowestFid + Pid(..)/lowestPid (re-exports above),
 // withValue/fromValue/toValue/encodeByteArray, mangleString,
@@ -1180,4 +1335,8 @@ fn decode_value(dec: &mut Decoder<'_>, ty: &Rep<Pid>) -> Result<Value, DecodeErr
 // dArray/dSet/dByteStringRef/dBytes/dSelector/dFact, and the twenty raw
 // push/pop/push_fact/demangle foreign imports (sys). encodeValue and
 // decodeValue are private here as they are unexported there.
+// SIBLING-UNIT SEAM (row 115 — NOT a source export): the nine safe
+// `push_*` wrappers named in the SAFETY tally above, each
+// `Result<(), FfiError>`, so that glean-db's JSON writer needs neither
+// `unsafe` nor `sys` access (RULE §3).
 // PORT STATUS: confidence=high todos=0

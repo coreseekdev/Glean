@@ -577,13 +577,14 @@ impl Type {
 /// `JSONError`; a generic `E` cannot be re-examined here, and the typed error
 /// model (RULE §2 dynamic-exceptions row) keeps `f`'s errors as `f` raised
 /// them — the adjudicated behaviour for this unit.
-// TODO(port): the source's `handle` also covered `f`, so a callback-raised
-// `FfiError` was relabelled `JSONError`; the generic `E` here cannot be
-// re-examined, so that relabelling is lost (reachable: Write/JSON.hs:260/:282
-// calls `encode` inside the `withParsed` callback and `encodeDyn`'s `invoke`
-// can fail). A consumer whose `E` is `JSONError` recovers the source shape via
-// `From<FfiError> for JSONError`. Owner: the first consumer that needs the
-// relabelling, or Step 4's error-model pass.
+// ROW-115 CONSUMER COMPENSATION (discharged): the source's `handle` also
+// covered `f`, so a callback-raised `FfiError` was relabelled `JSONError`.
+// The generic `E` here cannot be re-examined, so the first consumer that
+// needed the relabelling supplies it itself: `FactCtx::write_fact` in
+// rust/glean-db/src/write/json.rs maps its callback's `FfiError` into
+// `JSONError` after this function returns (reachable there via
+// `wrapJsonContext`'s `encode` calls). A future consumer with a different
+// `E` must do the same; the API stays generic by design.
 pub fn with_parsed<A, E, F>(bytes: &[u8], f: F) -> Result<A, E>
 where
     E: From<JSONError>,
@@ -962,17 +963,17 @@ pub unsafe fn escape_mangled_string(r: MangledStringRef<'_>, out: *mut u8, k: us
 //   (private) Type               -> `enum Type` (folly's 0..6 tag order)
 //   (private) encodeDyn          -> `encode_dyn`
 //
-// Marker tally (closed set — two port-todos, no port-bugs, no port-perf
+// Marker tally (closed set — one port-todo, no port-bugs, no port-perf
 // notes, one inventory flag):
-//   * port-todo x2: (a) `encode`'s Double arm — Haskell `show` vs Rust
-//     `{:?}` layout parity, flagged at that arm; (b) `with_parsed`'s lost
-//     callback-`FfiError` relabelling (the source's `handle` enclosed `f`),
-//     flagged at the function.
+//   * port-todo x1: `encode`'s Double arm — Haskell `show` vs Rust `{:?}`
+//     layout parity, flagged at that arm. (The callback-`FfiError`
+//     relabelling was discharged by row 115's consumer-side compensation,
+//     documented at `with_parsed`; it is no longer a deferral.)
 //   * port-bug x0: no source defect is reproduced. The negative-index wrap
 //     (`index`) and the `ST`-hidden writes (A7) are faithful/documented
 //     rather than defects; the lost callback-`FfiError` relabelling is
-//     carried as the second port-todo above, not as a source-defect
-//     reproduction.
+//     carried as the consumer-side compensation note, not as a
+//     source-defect reproduction.
 //   * port-perf x0: the copies present are source-mandated —
 //     `unsafe_with_bytes` copies nothing, `get_utf8` copies because
 //     `fromUTF8` does, and the `encode`/`encodeDyn` transfers are the C
@@ -984,4 +985,4 @@ pub unsafe fn escape_mangled_string(r: MangledStringRef<'_>, out: *mut u8, k: us
 // contracts as doc-level safety lines. The single `unsafe extern "C"` block
 // in `sys` is a DECLARATION and is not counted (the family convention
 // recorded there).
-// PORT STATUS: confidence=high todos=2
+// PORT STATUS: confidence=high todos=1
