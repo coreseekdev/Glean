@@ -27,8 +27,8 @@ in flight. Step 4's `cargo check` is deliberately NOT in the transcript loop
 
 ## 2. STATUS — 2026-11-11 (after unit 112)
 
-- Repo `Glean/`, branch `migration/rust-port`, HEAD `5075280`,
-  182 commits, working tree clean.
+- Repo `Glean/`, branch `migration/rust-port`, HEAD `369cc2f`,
+  183 commits, working tree clean.
 - Remote: the fork `fork` (`git@github.com:coreseekdev/Glean.git`) is verified
   in sync at `9251205`; `origin` is `facebookincubator/Glean` (reference only).
   Push protocol: the user pushes the fork after batch commits on request —
@@ -38,12 +38,13 @@ in flight. Step 4's `cargo check` is deliberately NOT in the transcript loop
   (`git rev-parse --is-shallow-repository` = true), so `git log` shows
   fewer commits than the counters below; the counters come from the
   records refreshes, not from `git rev-list`.
-- **Step 3 counters: 112 unit-commits / 110 distinct target files shipped;
-  274 of 386 manifest units remain.** Since the unit-104 refresh (102/100 /
-  284) ten units shipped, ten files, no doubles: 23 (rts/traverse.rs),
+- **Step 3 counters: 113 unit-commits / 111 distinct target files shipped;
+  273 of 386 manifest units remain.** Since the unit-104 refresh (102/100 /
+  284) eleven units shipped, eleven files, no doubles: 23 (rts/traverse.rs),
   24 (rts/typecheck.rs), 105 (write/queue.rs), 107 (sys_calls.rs), 108
   (decode.rs), 109 (disassemble.rs), 111 (database/open.rs) and 112
-  (write/batch.rs), 113 (rts/constants.rs), 114 (rts/foreign/json.rs). (`schema/util.rs`
+  (write/batch.rs), 113 (rts/constants.rs), 114 (rts/foreign/json.rs), 115
+  (write/json.rs). (`schema/util.rs`
   carries two commits:
   the early 352-line draft `551a3c8` + the completed 386-line rewrite
   `1f9a2fa` — the only double. Non-unit fix commits: `9354cbb`
@@ -249,7 +250,7 @@ not old commit numbers. Going forward: manifest file lines only.
 | glean-bytecode | 3 | 3 | types.rs + sys_calls (107) + decode (108); generate/{instruction,cpp,haskell} remain |
 | glean-typed | 9 | 0 | COMPLETE (lib.rs + Cargo.toml + query-module wiring at lib.rs per the source-shape rule; Angle DSL = unit 44) |
 | glean-util | 15 | 13 | rows 27/38/39/40/42/63/68/69/77/78 + 79 config_provider, 80 observed, 81 thrift_source, 102 mutex, 103 warden — plus the crate scaffolding |
-| glean-db | 42 | 48 | rows 41/43/45-50 + 52-56/58-62/64-67 + 70-76 + 86-93 + 105 write/queue + 111 database/open + 112 database/write/batch (database area: exception/repo/catalog(+local files,memory)/acl_config/acl_ownership/storage(+db,+lmdb,+rocks_db)/backup(+backend,mock)/data/batch_location/schema(+compute_ids)/trace/acl_knobs + the Logger/ area + query/codegen + query/typecheck + query/prune + the write queue/batch pair; the TcPred existential collapsed to concrete SrcSpan per DECISIONS 2026-10-24); crate wired per §4.2 (comment-only anticipated deps incl. glean-bytecode) |
+| glean-db | 43 | 47 | rows 41/43/45-50 + 52-56/58-62/64-67 + 70-76 + 86-93 + 105 write/queue + 111 database/open + 112 database/write/batch + 115 write/json (database area: exception/repo/catalog(+local files,memory)/acl_config/acl_ownership/storage(+db,+lmdb,+rocks_db)/backup(+backend,mock)/data/batch_location/schema(+compute_ids)/trace/acl_knobs + the Logger/ area + query/codegen + query/typecheck + query/prune + the write queue/batch pair; the TcPred existential collapsed to concrete SrcSpan per DECISIONS 2026-10-24); crate wired per §4.2 (comment-only anticipated deps incl. glean-bytecode) |
 | glean-glass | 0 | 88 | not started |
 | glean-client | 0 | 27 | not started |
 | glean-cli | 0 | 26 | not started |
@@ -271,15 +272,15 @@ No rows are blocked now.
 
 ### 2.4 Next units and the queue
 
-Next: **row 115** (`glean/db/Glean/Write/JSON.hs` -> `glean-db/src/write/
-json.rs`: the JSON batch builder/importer; its dependencies 112/105/113/114
-are all shipped), then 116 (`Database/Writes.hs` — the writer thread that
-consumes row 112's `write_database`, wrapping the infallible
-`write_content_io` as `|| Ok(...)`), 117 (`CompletePredicates.hs`), 118
-(`PredicateStats.hs`), 119 (`BuildInfo.hs`), 120 (`Create.hs`). Row 116 is
-the natural next large unit: it closes the write pipeline row 105/112
-opened (dequeue/done counters, the `WriteJob` execution, the
-`panic_any` materializer boundary).
+Next: **row 116** (`glean/db/Glean/Database/Writes.hs` -> `glean-db/src/
+database/writes.rs`: the writer thread + poll/enqueue surface; its
+dependencies 105 queue, 112 batch and 115 JSON are all shipped), then 117
+(`CompletePredicates.hs`), 118 (`PredicateStats.hs`), 119 (`BuildInfo.hs`),
+120 (`Create.hs`). Row 116 closes the write pipeline: `writerThread`'s
+dequeue/done/execute loop, the per-queue counters and latency, the
+`WriteJob` execution (wrapping the infallible `write_content_io` as
+`|| Ok(...)` for row 112's materializer), `pollBatch`/`pollWaitForWrites`,
+and the enqueue entry points that dispatch to `write/queue.rs`.
 
 - Queue correction (2026-10-20, still in force): the old queue jumped from
   72 to 85, which would have forced row 85 (`Database/Config.hs`) to assume
@@ -487,7 +488,7 @@ staleness check to fire on files it touched (re-read and continue).
 - `util/thrift_source.rs` — `829909d` (line 81; the rank-2 record re-expressed as two boxed closures + the C parameter, `value`/`once`/`changes`/`mutable`/`config*`/`file*`/`parse*`/`generic_config`, `ThriftSourceException`, `CancelOnDrop`, the deferred Observed, seven divergences; inline review corrected ~every cite and added the `Deserializer` re-export; probe green)
 - AMENDMENT `c63bf3a` (units 79/80): Arc deserializer, fallible subscribe callback, deferred Observed — all three driven by row 81's call sites.
 
-**glean-db — 42/90, crate wired**
+**glean-db — 43/90, crate wired**
 - `backend/types.rs` — `1aed2f6` (line 41; the `Backend` class + `BackendError` + `until_done`; shipped with lib.rs/backend.rs/Cargo.toml scaffolding + the first `glean_thrift` assumed-import sketch; 2 reviews + 15 inline cite/contract fixes)
 - `backend/retry.rs` — `63fd4fb` (line 43; RetryWrites/RetryReads wrappers + the lossless `ThriftError::Service` round-trip bridge; reviews + inline fix round; supplies the carrier encoding unit 46's BatchAlreadyProcessed downcast consumes)
 - `query/thrift/internal.rs` — `b0f22b9` (line 45; decode_results/display/combinators/stats helpers; shipped `pub mod query;` + src/query.rs recording row 47's contract; 2 reviews + inline doc fixes)
@@ -532,50 +533,57 @@ staleness check to fire on files it touched (re-read and continue).
 - `database/types.rs` — `f1aa12e` (line 104; the data-model hub: `Writing`/`WriteState` (row 34's merged lock) + `wr_state_changed` since row 112, `Env`'s 42 fields, `DB`/`DbLifecycle` (row 26's split), the closed `SomeDatabaseOps`/`Storage` dispatchers; 2 TODO + 3 INVENTORY-BUG-CANDIDATE; reviews + fix round)
 - `database/write/queue.rs` — `2db2dfd` (line 105; the write queue: `Mutex<WriteQueueState>` + Condvar, enqueue/reserve/commit accounting, the materializer's interim `panic_any` image, the memory check; row 35's sketch DIVERGED/flagged; 2 TODO + 1 IBC + 2 BUG; reviews + fix round)
 - `database/open.rs` — `39c2cde` (line 111; 2716 lines — the DB lifecycle state machine: withOpenDatabase family, newDB/acquireDB/releaseDB, schema_updated, ACL slices, setupSchema/SetupWriting, asyncOpenDB; review A caught 2 CRITICALs — release_db's concurrent re-acquire race and commit_schema_update's always-failing Arc::try_unwrap schema swap — plus the warden-shutdown Opening livelock; review B obedient; 12/12 fix round + coordinator follow-ups; 6 TODO + 6 IBC; also the row-112 seams `read_database_with_db` + `From<DefineBatchError>` and the `wr_state_changed` construction site)
+- `write/json.rs` — `369cc2f` (line 115; 1783 lines — the JSON importer: `buildJsonBatch`/`syncWriteJsonBatch`/`writeJsonBatch`, row-43 `JsonImporter` (owned struct, no locks), the full type-directed `jsonToTerm`/`defaultValue` decision tree, the lenient hsthrift Base64 decoder, and the flat-branch `show_doc`; adds the nine safe `push_*` wrappers to rts.rs (row-115 seam, Err not abort) and DISCHARGES row 114's callback-FfiError TODO; A PASS WITH MINOR (nested {"id":0} context + push_fact `&mut` aliasing) / B PASS WITH MINOR (cites/tally), `todos=1`, BUG 1)
 - `database/write/batch.rs` — `75cd2b9` (line 112; 1427 lines — syncWriteDatabase/syncWriteContentDatabase/writeDatabase, validateWriteContent's four exact messages, reallyWriteBatch's rename/ownership/two-phase commit, deDupBatch's snapshot + double subst; row 34's blocking-peek divergence flagged ×3, mock-mode UAF as BUG, lost rename/commit overlap as PERF; A PARTIAL (Memory self-deadlock fixed) / B PASS WITH MINOR (cites); `todos=0`, BUG 1, PERF 2, IBC 3)
 - `util/trace.rs` — `c95868e` (line 84; `Listener` as ONE erased `dyn Any` sink + `combine`/`Default`, `listener`/`recorder`/`notify`, and the `Expect` algebra with the `expect` matcher over mpsc + VecDeque; A PARTIAL / B PARTIAL — 4 majors applied: the row-116 divergence flag, the STM rollback window at 4 notify sites, the `A: Clone` bound (with `expect` split into a bound-free impl), and the SIBLING-UNIT CONTRACTS block; 1 refuted (the "row 79/80" cite challenge — both are manifest units); 1 PERF(port), 1 INVENTORY-BUG-CANDIDATE, 0 TODO; rustc -D warnings + rustfmt clean)
 
-### 4.2 Immediate next-unit orientation (row 115 — NEXT UP)
+### 4.2 Immediate next-unit orientation (row 116 — NEXT UP)
 
-**Row 115**: `glean/db/Glean/Write/JSON.hs` (468 lines) →
-`rust/glean-db/src/write/json.rs`. Orientation only — brief it fresh per
-§3.1.
+**Row 116**: `glean/db/Glean/Database/Writes.hs` (452 lines) →
+`rust/glean-db/src/database/writes.rs`. Orientation only — brief it fresh
+per §3.1.
 
-- THREE exports (`JSON.hs:9-13`): `buildJsonBatch`, `syncWriteJsonBatch`,
-  `writeJsonBatch`. Everything else (`writeJsonFact`, `factToTerm`,
-  `wrapJsonContext`, `namedFact`/`anonFact`, `FactBuilder`, the encoders) is
-  private. `syncWriteJsonBatch` builds a `Thrift.SendJsonBatch` and calls
-  `writeJsonBatch` then `syncWriteContentDatabase` (row 112's port; the
-  materializer is the explicit `Result<WriteContent, OpenError>` —
-  `|| Ok(content)` for the total case).
-- Consumers/dependencies now SHIPPED: row 112 `database/write/batch.rs`
-  (`sync_write_content_database`), row 105 `write/queue.rs`
-  (`write_content_from_batch`), row 113 `rts/constants.rs`
-  (`FIRST_ANON_ID`), row 114 `rts/foreign/json.rs` (`with_parsed`,
-  `unfold`, `Value`, `field`, `arity`, `size`, `index`, `encode`), row 44
-  angle DSL/typed, rows 89/98 schema types. Also `Glean.RTS.Builder` (row 9)
-  and `Glean.RTS.Set` (row ?) — check the shipped builder/set APIs before
-  drafting; `Builder` is a raw FFI handle with a `as_ptr` seam.
-- The write pipeline shape: `FactBuilder { facts: Builder, next_id:
-  IORef Fid, ids: IORef [Fid], owned: IORef HashMap }` (inventory.tsv:43
-  row: single-threaded, no locks -> plain fields under a `&mut`
-  `JsonImporter`), `writeFact`/`namedFact`/`anonFact` (anonymous ids start
-  at `FIRST_ANON_ID`; named ids must stay below it, `JSON.hs:185`),
-  `finishBuilder`, the reverse-then-reverse range list into
-  `Thrift.Batch.owned`, and `wrapJsonContextM`'s `Thrift.Exception`
-  context-wrapping catch.
-- `Thrift.SendJsonBatch*`, `Thrift.Batch*`, `Thrift.Exception` are generated
-  assumed imports (queue.rs/backend-types sketches); `Text.decodeUtf8` etc.
-- Wiring: append `pub mod json;` to `rust/glean-db/src/write.rs` (the file
-  currently declares `pub mod send_batch;` and records this exact row-115
-  contract); update its coverage prose.
-- Inventory: grep `Write/JSON.hs` across `migration/inventory*.tsv` — row 43
-  (JsonImporter) is the main one; follow it (owned struct, no locks) or
-  flag. `firstAnonId` is row 113's constant.
+- ELEVEN exports (`Writes.hs:33-45`): `enqueueBatch`, `enqueueJsonBatch`,
+  `enqueueBatchDescriptor`, `enqueueCheckpoint`, `pollBatch`,
+  `pollWaitForWrites`, `writerThread`, `reportEnvWritesStats`,
+  `deleteWriteQueues`, `batchOwnedSize`, `batchDependenciesSize`. Private:
+  `done`, `handler`, `dequeue`, `dequeueLoop`, `execute`, `batchSize`,
+  `storableSize`, `emptyEnvWritesStats`, `getWriteTimeout`, `k`, plus the
+  trace/stats helpers.
+- Dependencies SHIPPED: row 105 `database/write/queue.rs` (the queue and
+  the enqueue helpers), row 112 `database/write/batch.rs` (`write_database`;
+  its materializer is `FnOnce() -> Result<WriteContent, OpenError>` — row
+  116 wraps the infallible `WriteJob::write_content_io` as `|| Ok(...)`),
+  row 115 `write/json.rs` (`write_json_batch`/`build_json_batch`),
+  `database/open.rs`, `database/trace.rs`, `write/stats.rs` (the
+  failed/succeeded/enqueued/rejected counters), `database/types.rs`
+  (`WriteJob`/`WriteQueue`/`WriteQueues`, the completion `MVar`).
+- The loop shape: `writerThread = mask $ \restore -> forever $ handler
+  restore $ void $ tryBracket dequeue done execute` — `tryBracket` is
+  backend/types.rs's shipped image; `handler` catches `UnknownDatabase`
+  silently and logs everything else; `dequeue` is the round-robin STM
+  selection (`dequeueLoop`), `execute` pattern-matches `WriteJob` vs
+  `WriteCheckpoint`, `done` updates the four counters + latency and then
+  `tryPutMVar writeDone` (the SOURCE's ordering comment is load-bearing:
+  counters BEFORE the MVar or finish can see active /= 0).
+- `enqueueBatch`/`enqueueJsonBatch`/`enqueueBatchDescriptor` dispatch to
+  `write/queue.rs`'s `enqueue_write`/`enqueue_batch_descriptor_*`; the
+  `remember` flag picks the `writeDone` MVar storage; `pollBatch`/`pollWait`
+  read it with `System.Timeout` (`timeout` -> `recv_timeout` on the MVar).
+- Trace: `traceMsg envTracer (GleanTraceEnqueue repo event size)` — the
+  Tracer trace half is SHIPPED (config.rs, row 112 discharged the TODO).
+- Sibling warning: `WriteJob`'s `Env`-capturing closures carry the `!Send`
+  TODO (rows 71/104); note how the row expresses (or defers) the `Send`
+  boundary.
+- Wiring: append `pub mod writes;` to `rust/glean-db/src/database.rs`
+  (direct child of database/, NOT of write/).
+- Inventory: grep `Database/Writes.hs` across `migration/inventory*.tsv`
+  (rows 36 and 118 are the known ones: writerThread counters + Async
+  input). Follow them or flag; the Async/MVar cancellation images are in
+  RULE §2 (B2 let-drain, TMVar -> Mutex+Condvar).
 
-Then 116 `Database/Writes.hs` (the writer thread consuming row 112; wraps
-the infallible `write_content_io` as `|| Ok(...)`), 117
-`CompletePredicates.hs`, 118 `PredicateStats.hs`.
+Then 117 `CompletePredicates.hs`, 118 `PredicateStats.hs`, 119
+`BuildInfo.hs`, 120 `Create.hs`.
 
 ## 5. Operational lessons (behavior-changing; carried forward)
 
