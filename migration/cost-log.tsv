@@ -48,3 +48,4 @@ step	timestamp	wall_clock_min	tokens	subagents	model
 2026-11-06-auto,unit103	2026-11-06T00:47+0800	55	9000000	3	deepseek-v4.1-flash
 2026-11-06-auto,unit104	2026-11-06T01:20+0800	70	12000000	3	deepseek-v4.1-flash
 2026-11-11-auto,unit112	2026-11-11T22:58+0800	45	10000000	3	deepseek-v4.1-flash
+2026-11-11-auto,unit113	2026-11-11T23:22+0800	25	5000000	3	deepseek-v4.1-flash
