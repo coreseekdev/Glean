@@ -27,8 +27,8 @@ in flight. Step 4's `cargo check` is deliberately NOT in the transcript loop
 
 ## 2. STATUS — 2026-11-11 (after unit 112)
 
-- Repo `Glean/`, branch `migration/rust-port`, HEAD `a27038c`,
-  181 commits, working tree clean.
+- Repo `Glean/`, branch `migration/rust-port`, HEAD `5075280`,
+  182 commits, working tree clean.
 - Remote: the fork `fork` (`git@github.com:coreseekdev/Glean.git`) is verified
   in sync at `9251205`; `origin` is `facebookincubator/Glean` (reference only).
   Push protocol: the user pushes the fork after batch commits on request —
@@ -38,12 +38,12 @@ in flight. Step 4's `cargo check` is deliberately NOT in the transcript loop
   (`git rev-parse --is-shallow-repository` = true), so `git log` shows
   fewer commits than the counters below; the counters come from the
   records refreshes, not from `git rev-list`.
-- **Step 3 counters: 111 unit-commits / 109 distinct target files shipped;
-  275 of 386 manifest units remain.** Since the unit-104 refresh (102/100 /
-  284) nine units shipped, nine files, no doubles: 23 (rts/traverse.rs),
+- **Step 3 counters: 112 unit-commits / 110 distinct target files shipped;
+  274 of 386 manifest units remain.** Since the unit-104 refresh (102/100 /
+  284) ten units shipped, ten files, no doubles: 23 (rts/traverse.rs),
   24 (rts/typecheck.rs), 105 (write/queue.rs), 107 (sys_calls.rs), 108
   (decode.rs), 109 (disassemble.rs), 111 (database/open.rs) and 112
-  (write/batch.rs), 113 (rts/constants.rs). (`schema/util.rs`
+  (write/batch.rs), 113 (rts/constants.rs), 114 (rts/foreign/json.rs). (`schema/util.rs`
   carries two commits:
   the early 352-line draft `551a3c8` + the completed 386-line rewrite
   `1f9a2fa` — the only double. Non-unit fix commits: `9354cbb`
@@ -245,7 +245,7 @@ not old commit numbers. Going forward: manifest file lines only.
 | crate | shipped | remaining | notes |
 |---|---|---|---|
 | glean-angle | 7 | 0 | COMPLETE (hash, display, angle/types, schema/{util,types,evolve,resolve}) |
-| glean-core | 23 | 6 | FFI/RTS/bytecode layer done + repo/text (51) + ownership (57) + traverse/typecheck (23/24) + disassemble (109) + constants (113); remaining rows 114/139/278/279 |
+| glean-core | 24 | 5 | FFI/RTS/bytecode layer done + repo/text (51) + ownership (57) + traverse/typecheck (23/24) + disassemble (109) + constants (113) + foreign/json (114); remaining rows 139/278/279 |
 | glean-bytecode | 3 | 3 | types.rs + sys_calls (107) + decode (108); generate/{instruction,cpp,haskell} remain |
 | glean-typed | 9 | 0 | COMPLETE (lib.rs + Cargo.toml + query-module wiring at lib.rs per the source-shape rule; Angle DSL = unit 44) |
 | glean-util | 15 | 13 | rows 27/38/39/40/42/63/68/69/77/78 + 79 config_provider, 80 observed, 81 thrift_source, 102 mutex, 103 warden — plus the crate scaffolding |
@@ -271,11 +271,9 @@ No rows are blocked now.
 
 ### 2.4 Next units and the queue
 
-Next: **row 113** (`glean/hs/Glean/RTS/Constants.hs`, 17 lines —
-`firstAnonId = 0x4000000000000000` ->
-`rust/glean-core/src/rts/constants.rs`, one exported const; wire
-`pub mod constants;` in `rts.rs`), then 114 (`RTS/Foreign/JSON.hs`), 115
-(`Write/JSON.hs`), 116 (`Database/Writes.hs` — the writer thread that
+Next: **row 115** (`glean/db/Glean/Write/JSON.hs` -> `glean-db/src/write/
+json.rs`: the JSON batch builder/importer; its dependencies 112/105/113/114
+are all shipped), then 116 (`Database/Writes.hs` — the writer thread that
 consumes row 112's `write_database`, wrapping the infallible
 `write_content_io` as `|| Ok(...)`), 117 (`CompletePredicates.hs`), 118
 (`PredicateStats.hs`), 119 (`BuildInfo.hs`), 120 (`Create.hs`). Row 116 is
@@ -440,7 +438,7 @@ staleness check to fire on files it touched (re-read and continue).
 - `schema/evolve.rs` — `669d6c5` (dispatch 6)
 - `schema/resolve.rs` — `0159681` (dispatch 7; batch 1 complete)
 
-**glean-core — 23/29**
+**glean-core — 24/29**
 - `ffi.rs` + `rts/builder.rs` — `fcbca85` (dispatch 8–9); builder allocation
   wording aligned `20c59d4`
 - `rts/types.rs` — `6abba13` (dispatch 10)
@@ -458,6 +456,7 @@ staleness check to fire on files it touched (re-read and continue).
 - `rts/typecheck.rs` — `24cedba` (line 24; 1816 lines — CompiledTypecheck + check_type/check_signature; 7 mdo knots / 11 bind points via two-pass LabelPlan; review A's pass-1 prediction defect fixed with the tc_leaves_block_empty twin; 46-shape rustc probe sweep)
 - `rts/bytecode/disassemble.rs` — `b139bba` (line 109; the two-pass label-identity disassembler; the A1 identity-gate surface)
 - `rts/constants.rs` — `a27038c` (line 113; `FIRST_ANON_ID = 2^62`, the anonymous-fact floor; one const, zero markers; both consumer contracts recorded)
+- `rts/foreign/json.rs` — `5075280` (line 114; 16 `glean_json_*` externs; owned `Document` + Drop; `Dyn<'a>/Value<'a>` HRTB bracket; `JSONError`; byte-exact escape helpers kept in C++; A7 `unsafe fn` encode_number/escape_*; row-68 cxx-mechanism flag; A PASS WITH MINOR / B PASS WITH MINOR (cites + tally spellings), plus one refuted E0133 suspicion; `todos=2`)
 
 **glean-bytecode — 3/6**: `bytecode/types.rs` (`d8d37d9`), `bytecode/sys_calls.rs` (`3f7be9d`, line 107), `bytecode/decode.rs` (`b8d8435`, line 108).
 
@@ -536,51 +535,47 @@ staleness check to fire on files it touched (re-read and continue).
 - `database/write/batch.rs` — `75cd2b9` (line 112; 1427 lines — syncWriteDatabase/syncWriteContentDatabase/writeDatabase, validateWriteContent's four exact messages, reallyWriteBatch's rename/ownership/two-phase commit, deDupBatch's snapshot + double subst; row 34's blocking-peek divergence flagged ×3, mock-mode UAF as BUG, lost rename/commit overlap as PERF; A PARTIAL (Memory self-deadlock fixed) / B PASS WITH MINOR (cites); `todos=0`, BUG 1, PERF 2, IBC 3)
 - `util/trace.rs` — `c95868e` (line 84; `Listener` as ONE erased `dyn Any` sink + `combine`/`Default`, `listener`/`recorder`/`notify`, and the `Expect` algebra with the `expect` matcher over mpsc + VecDeque; A PARTIAL / B PARTIAL — 4 majors applied: the row-116 divergence flag, the STM rollback window at 4 notify sites, the `A: Clone` bound (with `expect` split into a bound-free impl), and the SIBLING-UNIT CONTRACTS block; 1 refuted (the "row 79/80" cite challenge — both are manifest units); 1 PERF(port), 1 INVENTORY-BUG-CANDIDATE, 0 TODO; rustc -D warnings + rustfmt clean)
 
-### 4.2 Immediate next-unit orientation (row 114 — NEXT UP)
+### 4.2 Immediate next-unit orientation (row 115 — NEXT UP)
 
-**Row 114**: `glean/hs/Glean/RTS/Foreign/JSON.hs` (265 lines) →
-`rust/glean-core/src/rts/foreign/json.rs`. Orientation only — brief it fresh
-per §3.1.
+**Row 115**: `glean/db/Glean/Write/JSON.hs` (468 lines) →
+`rust/glean-db/src/write/json.rs`. Orientation only — brief it fresh per
+§3.1.
 
-- The FFI surface is `glean/rts/json.h` (15 symbols: parse, document_free/root,
-  value_type/get_int/get_bool/get_string/get_size/get_array_element/
-  get_object_field, encode, encode_number, string_escaped_size/escape,
-  mangled_string_escaped_size/escape). Read json.h AND json.cpp before
-  drafting; the parse call is `ffi.h`-style `invoke` (error string), the rest
-  are noexcept-ish and return values.
-- Ownership: `Document` is an owned C++ handle (Drop = document_free); `Dyn`
-  is a borrowed `glean_json_value_t*` valid only inside `withParsed`'s
-  callback. The Rust image needs a lifetime (`Dyn<'a>`, `Value<'a>`,
-  `ArrayRef<'a>`, `ObjectRef<'a>`) — the Haskell leaf `String ByteStringRef`
-  becomes `String(ByteStringRef<'a>)` via `rts.rs::ByteStringRef::from_raw`
-  (shipped, unsafe constructor with the borrow contract). `withParsed` is the
-  bracket; `JSONError` is the typed error (Display = the bare message; source
-  throws `JSONError . ffiErrorMessage`).
-- `Value::Double`/`encode` is the source's own "terrible hack": `show` for
-  doubles (Haskell renders `1.0`; Rust `Display` does not — pin the exact
-  Haskell `show` semantics or reproduce the `Double` branch as unreachable-
-  by-parse with a documented divergence). `unfold` throws on DOUBLE.
-- `encode`/`getStringEscapedSize`/`escapeString`/`getMangledStringEscapedSize`/
-  `escapeMangledString` use `Util.Buffer` (external hsthrift ST buffer builder,
-  NO manifest unit) — an ASSUMED-IMPORT seam; the Rust image is a `Vec<u8>`
-  builder (or the shipped `value_buffer` if it fits). `fromUTF8` is
-  `Util.FFI.fromUTF8` (external; check `glean-util`/`ffi.rs` for the shipped
-  UTF-8 decode helper before inventing one). `encodeNumber` writes at most 21
-  bytes into a caller buffer — keep the source's unbounded-write contract
-  documented (A7: if the C write is unbounded, the Rust signature must stay
-  `unsafe` + SAFETY).
-- Wiring: append `pub mod json;` to `rust/glean-core/src/rts/foreign.rs`
-  (alphabetical: after `inventory`, before `lookup`). Step 4 still owns
-  lib.rs + `pub mod foreign;` — do NOT create either.
-- Consumers: row 115 `Write/JSON.hs` (manifest line 115) and row 140
-  `Query/JSON.hs` (line 140); tests are not translated. Record both in the
-  sibling contracts.
-- Inventory: grep `Foreign/JSON.hs` across `migration/inventory*.tsv` and
-  `inventory.sites.tsv` before drafting (expect the FFI/owned-handle rows);
-  follow them or flag.
+- THREE exports (`JSON.hs:9-13`): `buildJsonBatch`, `syncWriteJsonBatch`,
+  `writeJsonBatch`. Everything else (`writeJsonFact`, `factToTerm`,
+  `wrapJsonContext`, `namedFact`/`anonFact`, `FactBuilder`, the encoders) is
+  private. `syncWriteJsonBatch` builds a `Thrift.SendJsonBatch` and calls
+  `writeJsonBatch` then `syncWriteContentDatabase` (row 112's port; the
+  materializer is the explicit `Result<WriteContent, OpenError>` —
+  `|| Ok(content)` for the total case).
+- Consumers/dependencies now SHIPPED: row 112 `database/write/batch.rs`
+  (`sync_write_content_database`), row 105 `write/queue.rs`
+  (`write_content_from_batch`), row 113 `rts/constants.rs`
+  (`FIRST_ANON_ID`), row 114 `rts/foreign/json.rs` (`with_parsed`,
+  `unfold`, `Value`, `field`, `arity`, `size`, `index`, `encode`), row 44
+  angle DSL/typed, rows 89/98 schema types. Also `Glean.RTS.Builder` (row 9)
+  and `Glean.RTS.Set` (row ?) — check the shipped builder/set APIs before
+  drafting; `Builder` is a raw FFI handle with a `as_ptr` seam.
+- The write pipeline shape: `FactBuilder { facts: Builder, next_id:
+  IORef Fid, ids: IORef [Fid], owned: IORef HashMap }` (inventory.tsv:43
+  row: single-threaded, no locks -> plain fields under a `&mut`
+  `JsonImporter`), `writeFact`/`namedFact`/`anonFact` (anonymous ids start
+  at `FIRST_ANON_ID`; named ids must stay below it, `JSON.hs:185`),
+  `finishBuilder`, the reverse-then-reverse range list into
+  `Thrift.Batch.owned`, and `wrapJsonContextM`'s `Thrift.Exception`
+  context-wrapping catch.
+- `Thrift.SendJsonBatch*`, `Thrift.Batch*`, `Thrift.Exception` are generated
+  assumed imports (queue.rs/backend-types sketches); `Text.decodeUtf8` etc.
+- Wiring: append `pub mod json;` to `rust/glean-db/src/write.rs` (the file
+  currently declares `pub mod send_batch;` and records this exact row-115
+  contract); update its coverage prose.
+- Inventory: grep `Write/JSON.hs` across `migration/inventory*.tsv` — row 43
+  (JsonImporter) is the main one; follow it (owned struct, no locks) or
+  flag. `firstAnonId` is row 113's constant.
 
-Then: 115 `Write/JSON.hs`, 116 `Database/Writes.hs` (the writer thread
-consuming row 112), 117 `CompletePredicates.hs`.
+Then 116 `Database/Writes.hs` (the writer thread consuming row 112; wraps
+the infallible `write_content_io` as `|| Ok(...)`), 117
+`CompletePredicates.hs`, 118 `PredicateStats.hs`.
 
 ## 5. Operational lessons (behavior-changing; carried forward)
 
