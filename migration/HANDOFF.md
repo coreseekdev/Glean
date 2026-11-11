@@ -25,25 +25,26 @@ are COMPLETE and signed off** (DECISIONS.md). Step 3 (translation fan-out) is
 in flight. Step 4's `cargo check` is deliberately NOT in the transcript loop
 (RULEBOOK §0); it is the batch-boundary referee.
 
-## 2. STATUS — 2026-11-06 (after unit 104)
+## 2. STATUS — 2026-11-11 (after unit 112)
 
-- Repo `Glean/`, branch `migration/rust-port`, HEAD `f1aa12e`,
-  171 commits, working tree clean.
+- Repo `Glean/`, branch `migration/rust-port`, HEAD `75cd2b9`,
+  180 commits, working tree clean.
 - Remote: the fork `fork` (`git@github.com:coreseekdev/Glean.git`) is verified
   in sync at `9251205`; `origin` is `facebookincubator/Glean` (reference only).
   Push protocol: the user pushes the fork after batch commits on request —
-  local has since advanced 117 commits from `9251205` (`git rev-list
+  local has since advanced 126 commits from `9251205` (`git rev-list
   --count 9251205..HEAD`); sync the fork at
   the next batch gate. NOTE: the local clone is SHALLOW
   (`git rev-parse --is-shallow-repository` = true), so `git log` shows
   fewer commits than the counters below; the counters come from the
   records refreshes, not from `git rev-list`.
-- **Step 3 counters: 102 unit-commits / 100 distinct target files shipped;
-  284 of 386 manifest units remain.** (Units 93/94's earlier records
-  refreshes partially failed to match stale STATUS text — corrected here;
-  the commit-message counters were always right.) The count since the
-  last refresh adds the unit-39 rework `e5d57e2` (service.rs completed;
-  no new file), unit 103 (warden.rs) and unit 104 (database/types.rs). (`schema/util.rs` carries two commits:
+- **Step 3 counters: 110 unit-commits / 108 distinct target files shipped;
+  276 of 386 manifest units remain.** Since the unit-104 refresh (102/100 /
+  284) eight units shipped, eight files, no doubles: 23 (rts/traverse.rs),
+  24 (rts/typecheck.rs), 105 (write/queue.rs), 107 (sys_calls.rs), 108
+  (decode.rs), 109 (disassemble.rs), 111 (database/open.rs) and 112
+  (write/batch.rs). (`schema/util.rs`
+  carries two commits:
   the early 352-line draft `551a3c8` + the completed 386-line rewrite
   `1f9a2fa` — the only double. Non-unit fix commits: `9354cbb`
   (dead session's hash.rs derive-attachment repair), `42117fc` (the
@@ -128,6 +129,35 @@ in flight. Step 4's `cargo check` is deliberately NOT in the transcript loop
   util/throttle.rs, 101 write/stats.rs, 102 util/mutex.rs (the dissolved
   MVar-mutex record), 103 util/warden.rs (see below). Unit 39 was
   reworked in `e5d57e2` (service.rs completed, dual-verified).
+- Recent units (23/24 + 104–112): 23/24 rts/{traverse,typecheck}.rs (the two
+  previously blocked rows, shipped 2026-11-07 from the pinned build-tree
+  Issue module), 104 database/types.rs (the data-model hub + the
+  `Writing`/`Env` hub contract), 105 write/queue.rs (the write queue,
+  reserve/commit counters, the materializer's interim panic image), 107
+  bytecode/sys_calls.rs, 108 bytecode/decode.rs, 109
+  bytecode/disassemble.rs (the identity gate for label-bearing units), 111
+  database/open.rs (the 2698-line lifecycle state machine; review A caught
+  the release_db re-acquire race and the Arc::try_unwrap schema-swap
+  CANCELLED-by-already-false, plus the warden-shutdown Opening livelock),
+  112 database/write/batch.rs (this session: the rename/commit pipeline —
+  see the unit commit; six-file unit because it opened the
+  `read_database_with_db`/`From<DefineBatchError>` seams, added
+  `Writing.wr_state_changed`, discharged config.rs's Tracer trace half,
+  and fixed the Memory backend's with_lookup re-entrancy deadlock).
+- **Unit 112 (Write/Batch) — the write-path contract for row 116.**
+  `rust/glean-db/src/database/write/batch.rs` (1427 lines) is the
+  consumer half of the server write pipeline: `writeDatabase`'s
+  materialize-after-check order, `validateWriteContent`'s four exact
+  messages, `reallyWriteBatch`'s rename under WR_LOCK + ownership +
+  `wr_commit` publication, the commit action run AFTER the lock with a
+  panic-safe clear/release guard, and `deDupBatch`'s snapshot boundary +
+  double `DefineOwnership` substitution. Row 34's non-blocking-peek clause
+  is DIVERGED and flagged (blocking `wr_state` because the `FactSet`
+  borrow cannot be dropped); the mock-mode release-before-`firstFreeId`
+  UAF is a `BUG(port)` with a hoisted-read repro; the lost rename/commit
+  overlap is a second `PERF(port)`. Row 116 must wrap the infallible
+  `WriteJob::write_content_io` as `|| Ok(...)` (the explicit
+  `Result<WriteContent, OpenError>` materializer).
 - **Unit 103 (Warden) — the cancellation contract for later consumers.**
   `rust/glean-util/src/util/warden.rs` (1104 lines) ports
   `Glean.Util.Warden`; 3 port todos, one row-117 inventory flag. Haskell's
@@ -214,11 +244,11 @@ not old commit numbers. Going forward: manifest file lines only.
 | crate | shipped | remaining | notes |
 |---|---|---|---|
 | glean-angle | 7 | 0 | COMPLETE (hash, display, angle/types, schema/{util,types,evolve,resolve}) |
-| glean-core | 19 | 10 | FFI/RTS/bytecode layer done + repo/text (51) + ownership (57); remaining rows 23/24 blocked, 94/101/109/113/114/139/278/279 |
-| glean-bytecode | 1 | 5 | types.rs only; sys_calls/decode/generate/{instruction,cpp,haskell} remain |
+| glean-core | 22 | 7 | FFI/RTS/bytecode layer done + repo/text (51) + ownership (57) + traverse/typecheck (23/24) + disassemble (109); remaining rows 113/114/139/278/279 |
+| glean-bytecode | 3 | 3 | types.rs + sys_calls (107) + decode (108); generate/{instruction,cpp,haskell} remain |
 | glean-typed | 9 | 0 | COMPLETE (lib.rs + Cargo.toml + query-module wiring at lib.rs per the source-shape rule; Angle DSL = unit 44) |
 | glean-util | 15 | 13 | rows 27/38/39/40/42/63/68/69/77/78 + 79 config_provider, 80 observed, 81 thrift_source, 102 mutex, 103 warden — plus the crate scaffolding |
-| glean-db | 39 | 51 | rows 41/43/45-50 + 52-56/58-62/64-67 + 70-76 + 86-93 (database area: exception/repo/catalog(+local files,memory)/acl_config/acl_ownership/storage(+db,+lmdb,+rocks_db)/backup(+backend,mock)/data/batch_location/schema(+compute_ids)/trace/acl_knobs + the Logger/ area + query/codegen + query/typecheck + query/prune: query_regs + codegen/types + typecheck/types (+ the row-92 typecheck.rs anchor) + prune.rs; the TcPred existential collapsed to concrete SrcSpan per DECISIONS 2026-10-24); crate wired per §4.2 (comment-only anticipated deps incl. glean-bytecode) |
+| glean-db | 42 | 48 | rows 41/43/45-50 + 52-56/58-62/64-67 + 70-76 + 86-93 + 105 write/queue + 111 database/open + 112 database/write/batch (database area: exception/repo/catalog(+local files,memory)/acl_config/acl_ownership/storage(+db,+lmdb,+rocks_db)/backup(+backend,mock)/data/batch_location/schema(+compute_ids)/trace/acl_knobs + the Logger/ area + query/codegen + query/typecheck + query/prune + the write queue/batch pair; the TcPred existential collapsed to concrete SrcSpan per DECISIONS 2026-10-24); crate wired per §4.2 (comment-only anticipated deps incl. glean-bytecode) |
 | glean-glass | 0 | 88 | not started |
 | glean-client | 0 | 27 | not started |
 | glean-cli | 0 | 26 | not started |
@@ -230,44 +260,35 @@ not old commit numbers. Going forward: manifest file lines only.
 
 ### 2.3 Blocked
 
-Manifest rows 23–24 (`glean/rts/Glean/RTS/Traverse.hs`,
-`RTS/Typecheck.hs`): their module `Glean.RTS.Bytecode.Gen.Issue` is missing
-from the Haskell tree. Semantics are reconstructable from
-`glean/rts/bytecode/subroutine.cpp` if ever needed. Skip these rows; do not
-attempt them unless the Issue module appears.
+None. Manifest rows 23–24 (`RTS/Traverse.hs`, `RTS/Typecheck.hs`) were
+previously deferred because `Glean.RTS.Bytecode.Gen.Issue` is absent from
+the surveyed tree; that module EXISTS in the pinned build tree
+(`~/glean-build/Glean/glean/hs/Glean/RTS/Bytecode/Gen/Issue.hs`, generated
+by Generate/Haskell.hs), so both rows SHIPPED on 2026-11-07 (`ea4b230`
+traverse.rs, `24cedba` typecheck.rs) after the two-pass label work landed.
+No rows are blocked now.
 
 ### 2.4 Next units and the queue
 
-Next: check the queue command (rows 104 Storage enum + !Send decision,
-105, 117, 125, 148, 177 per §2.4's order list). Rows 101 (stats.rs,
-0e06e75 — the write-stats group; the single-Mutex image per inventory
-row 82; the log_info ASSUMED-IMPORT per DECISIONS 2026-10-18's
-direct-form ruling; glean-core's crate-root wiring debt recorded in
-write.rs) and 102 (mutex.rs, 05b8390 — the ZERO-ITEM dissolved-Mutex
-record; NOTE the row's own Async.hs example is false, queued for
-amendment) SHIPPED. Row 98 (schema.rs, 68da59a — the schema
-pipeline core; the batch's biggest unit) SHIPPED: the hidden-row body
-landed onto the row-66 anchor, the prune obligation discharged, the
-BLOCKED Traverse/Typecheck imports are LIVE uses (compile-error seams
-until rows 23/24), and 9 TODO + 1 PERF sharing-wall seams are queued
-(the PredicateDetails-Clone decision dissolves 5 of them — rows
-18/87/88; the TcEnv knot — rows 98/144). Rows 96-97
-SHIPPED (623f5fe/e6e3b4d: glean-fb303 scaffolded; the ServiceData
-no-op-shim stub provenance adjudicated as source semantics) and 99
-SHIPPED (83f7210: the metric utilities — 79-row GHC-vs-Rust byte-ident
-matrix; the BUG-stamp boundary ruled in DECISIONS 2026-10-26). Row 95
-(transform.rs, b525924) SHIPPED, as are 93/94.
+Next: **row 113** (`glean/hs/Glean/RTS/Constants.hs`, 17 lines —
+`firstAnonId = 0x4000000000000000` ->
+`rust/glean-core/src/rts/constants.rs`, one exported const; wire
+`pub mod constants;` in `rts.rs`), then 114 (`RTS/Foreign/JSON.hs`), 115
+(`Write/JSON.hs`), 116 (`Database/Writes.hs` — the writer thread that
+consumes row 112's `write_database`, wrapping the infallible
+`write_content_io` as `|| Ok(...)`), 117 (`CompletePredicates.hs`), 118
+(`PredicateStats.hs`), 119 (`BuildInfo.hs`), 120 (`Create.hs`). Row 116 is
+the natural next large unit: it closes the write pipeline row 105/112
+opened (dequeue/done counters, the `WriteJob` execution, the
+`panic_any` materializer boundary).
 
 - Queue correction (2026-10-20, still in force): the old queue jumped from
   72 to 85, which would have forced row 85 (`Database/Config.hs`) to assume
   NINE unshipped modules. Rows 73-82 are now shipped, so the correction has
   paid off ten times.
-- Order from here: 93 (`Query/Prune.hs`), 94 (`RTS/Foreign/Query.hs`), 95
-  (`Query/Transform.hs`), 98 (`Database/Env.hs`), 104 (the closed Storage
-  enum + the `!Send` decision), 105, 117, 125, 148 (`Backend/Logging`),
-  177 (S3.hs). The queue command below is authoritative EXCEPT for rows
-  whose file was created early as an anchor (110's codegen.rs is the one
-  left; row 92's anchor has now been filled).
+- The queue command below is authoritative EXCEPT for rows whose file was
+  created early as an anchor (110's codegen.rs is the one left; row 92's
+  anchor has now been filled). Rows 23/24 have SHIPPED and §2.3 is clear.
 
 Working style: 1–2 units per session, then a records-refresh commit.
 
@@ -418,7 +439,7 @@ staleness check to fire on files it touched (re-read and continue).
 - `schema/evolve.rs` — `669d6c5` (dispatch 6)
 - `schema/resolve.rs` — `0159681` (dispatch 7; batch 1 complete)
 
-**glean-core — 17/29**
+**glean-core — 22/29**
 - `ffi.rs` + `rts/builder.rs` — `fcbca85` (dispatch 8–9); builder allocation
   wording aligned `20c59d4`
 - `rts/types.rs` — `6abba13` (dispatch 10)
@@ -432,8 +453,11 @@ staleness check to fire on files it touched (re-read and continue).
 - `rts/foreign/inventory.rs` + `rts/foreign/subst.rs` — `7f6c2ca` (dispatch 21–22)
 - `rts/foreign/define.rs`, `lookup_cache.rs`, `stacked.rs`, `stats.rs` — `3083c34` (dispatch 28–31)
 - `rts/foreign/fact_set.rs` — `dfa9cd4` (dispatch 32; `Subst::as_ptr` seam)
+- `rts/traverse.rs` — `ea4b230` (line 23; 993 lines — the compiled-traversal surface; the Issue module pinned from the build tree)
+- `rts/typecheck.rs` — `24cedba` (line 24; 1816 lines — CompiledTypecheck + check_type/check_signature; 7 mdo knots / 11 bind points via two-pass LabelPlan; review A's pass-1 prediction defect fixed with the tc_leaves_block_empty twin; 46-shape rustc probe sweep)
+- `rts/bytecode/disassemble.rs` — `b139bba` (line 109; the two-pass label-identity disassembler; the A1 identity-gate surface)
 
-**glean-bytecode — 1/6**: `bytecode/types.rs` (`d8d37d9`).
+**glean-bytecode — 3/6**: `bytecode/types.rs` (`d8d37d9`), `bytecode/sys_calls.rs` (`3f7be9d`, line 107), `bytecode/decode.rs` (`b8d8435`, line 108).
 
 **glean-typed — 9/9 COMPLETE, crate wired**
 - `typed/build.rs` — `e4626cc` (line 15; reusable `Arc<dyn Fn>` decoder)
@@ -462,7 +486,7 @@ staleness check to fire on files it touched (re-read and continue).
 - `util/thrift_source.rs` — `829909d` (line 81; the rank-2 record re-expressed as two boxed closures + the C parameter, `value`/`once`/`changes`/`mutable`/`config*`/`file*`/`parse*`/`generic_config`, `ThriftSourceException`, `CancelOnDrop`, the deferred Observed, seven divergences; inline review corrected ~every cite and added the `Deserializer` re-export; probe green)
 - AMENDMENT `c63bf3a` (units 79/80): Arc deserializer, fallible subscribe callback, deferred Observed — all three driven by row 81's call sites.
 
-**glean-db — 29/90, crate wired**
+**glean-db — 42/90, crate wired**
 - `backend/types.rs` — `1aed2f6` (line 41; the `Backend` class + `BackendError` + `until_done`; shipped with lib.rs/backend.rs/Cargo.toml scaffolding + the first `glean_thrift` assumed-import sketch; 2 reviews + 15 inline cite/contract fixes)
 - `backend/retry.rs` — `63fd4fb` (line 43; RetryWrites/RetryReads wrappers + the lossless `ThriftError::Service` round-trip bridge; reviews + inline fix round; supplies the carrier encoding unit 46's BatchAlreadyProcessed downcast consumes)
 - `query/thrift/internal.rs` — `b0f22b9` (line 45; decode_results/display/combinators/stats helpers; shipped `pub mod query;` + src/query.rs recording row 47's contract; 2 reviews + inline doc fixes)
@@ -487,7 +511,7 @@ staleness check to fire on files it touched (re-read and continue).
 - `catalog/local/memory.rs` — `0fa926e` (line 65; `Mutex<HashMap<Repo,Meta>>` per the STM_GROUP row; closes the CatalogStore enum)
 - `schema/compute_ids.rs` — `ca5a639` (line 66; the schema hasher: Tarjan SCCs, Data.Binary encodings, Text-vs-[Char] cross-unit correction; 1 TODO for old-binary schema-id parity)
 - `storage/db.rs` — `21505c8` (line 67; the RocksDB DatabaseOps layer: 29 externs incl. the shared `database_free`, `DB::from_raw` owns the finalizer, checkpoint bracketOnError + makeAbsolute normalise; 2 A/B reviews 429'd, inline review)
-- `storage/memory.rs` — `f88e113` (line 71; the in-memory backend: Memory over Mutex<HashMap<Repo, Arc<MemoryDb>>>, MemoryDb { Mutex<FactSet>, Mutex<byte map> }, all 37 trait methods with the source's stubs preserved byte-for-byte; STM->Mutex with the read+insert critical section; the !Send propagation recorded as a TODO(port) for rows 104/85; INVENTORY-BUG-CANDIDATE row 30 for the sketch's missing dbFacts; reviewer A found no behavioural mismatch (1 major: the TODO's owner, plus three citation errors and nine nits) and reviewer B found the same !Send marker gap plus 6 minor + 5 nits — all applied; probe A-L green)
+- `storage/memory.rs` — `f88e113` (line 71; the in-memory backend: Memory over Mutex<HashMap<Repo, Arc<MemoryDb>>>, MemoryDb { Mutex<FactSet>, Mutex<byte map> }, all 37 trait methods with the source's stubs preserved byte-for-byte; STM->Mutex with the read+insert critical section; the !Send propagation recorded as a TODO(port) for rows 104/85; INVENTORY-BUG-CANDIDATE row 30 for the sketch's missing dbFacts; reviewer A found no behavioural mismatch (1 major: the TODO's owner, plus three citation errors and nine nits) and reviewer B found the same !Send marker gap plus 6 minor + 5 nits — all applied; probe A-L green); AMENDED by row 112 (`75cd2b9`): `with_lookup` no longer holds the `facts` mutex across its callback — the write path commits from inside the readDatabase lookup bracket and a non-reentrant mutex self-deadlocked every Memory write; the FactSet pointer is stable in `Arc<MemoryDb>` and the backend is !Send/!Sync, matching `Memory.hs:89/:107`'s unguarded dbFacts)
 - `storage/lmdb.rs` — `640c94c` (line 70; the LMDB engine: `LMDB{root, max_disk_size}`, the full `Storage`/`DatabaseOps`/`CanLookup` surface, the squashfs open path through `glean_lmdb_container_open` + `open_database`, and the `doesDirectoryExist`-on-a-file guard bug reproduced; NO second finalizer — `DB::from_raw` (row 67) stays the one owner; three new `storage.rs` seams with a bounded mkdtemp retry; eight divergences incl. `delegate_ctlc`; reviewer A PASS WITH MINOR (7 minor + 9 nit, all applied — manifest rows 19/11, DBVersion cite, the ": failed" text, `doesFileExist` vs `is_file` for FIFOs, withCString truncating at NUL instead of panicking, takeDirectory's all-separator caveat, ffi.h/ffi.cpp/io.rs ranges) and reviewer B PASS (3 minor + 3 nit, all applied; its Container finding updated row 67's `db.rs` comment to name the borrow-vs-owned roles); probe A-L green)
 - `storage/rocks_db.rs` — `7d7c282` (line 72; the RocksDB engine, row 70's twin: `Cache` as a `ForeignPtr` + the file's one `unsafe impl Object` (the only real owner of `glean_rocksdb_free_cache`), the f32 ties-to-even `cacheSize`, the cache-flagged container open (still `DB::from_raw`, so no second finalizer), the tar restore/backup pair through `findExecutable` + `Command::output` (NOT `call_process`: different error text, no argv quoting), and `restoreFromDir`'s db-vs-backup choice, with `take_directory` promoted out of lmdb.rs into storage.rs; 11 SAFETY notes, seven divergences; both review dispatches hung past the window and were interrupted, so both reviews were performed INLINE per DEV-001 — that round fixed the tar-stderr decode (locale `String` from `readProcessWithExitCode` vs `BS.Char8.unpack`: `from_utf8_lossy` for `tar`, `latin1()` only for the stream path), made `unTarFromHandle` reap the child on a stderr read failure, and corrected the header's extern count / outbound tally / SAFETY count; probe A-R green)
 - `database/trace.rs` — `2fb1133` (line 73; `GleanTrace` (6 variants: Write/Enqueue/Download/StorageRestore/SiteRestore/FinishRestore), `WriteTraceEvent` -> Display "input"/"rename"/"commit", `EnqueueTraceEvent` -> Display printing the constructor name verbatim (`fromString . show`); boxed payloads for the Haskell cons cells; NO derives, two Display impls; zero inventory rows — verified by path and symbol greps; no FFI/IO/unsafe; INLINE review per DEV-001)
@@ -504,30 +528,31 @@ staleness check to fire on files it touched (re-read and continue).
 - `query/typecheck.rs` — `a39b3d0` (line 92; 2933 lines in the file that already existed as row 88's anchor — the whole Typecheck.hs port: typecheck/typecheckDeriving, inferQuery, typecheckStatement, inferExpr (30 arms), typecheckPattern (37 arms), the variable machinery, promote/demote/resolvePromote and the negation walkers; A PARTIAL / B PARTIAL — the CRITICAL was a FALSE BUG(port): the source's `ord` is a never-forced cyclic thunk, so ordinary `!(a; b)` negations typecheck while the port panicked; the arm now binds Unordered and the marker is gone. Also flagged typecheck_deriving's inexpressible by-value TcEnv/PredicateDetails/ToRtsType (TODO owned by rows 98/144), corrected the show_doc TODO's mechanism, and fixed the DbSchema owner rows; 4 TODO(port), 0 BUG, 1 PERF)
 - `query/typecheck/unify.rs` — `b001fb0` (line 91; 1532 lines — the 41-clause `unify` (source order, guards fall through), `apply`/`extend` with apply-first cycle avoidance, `resolve_has`, and the zonk family; first consumer of row 90's monad image; the `Map.mergeA` image (clone left, ascending shared-key unify, right-only insert, left value kept) was CONFIRMED empirically with a pinned-GHC containers probe; A PASS WITH MINOR / B PASS WITH MINOR — the show_doc TODO corrected (show(Doc) does not escape; the gaps are layoutPretty's 80-col ribbon and SLine's dropped indent), import/caller cites fixed, TUPLE_FIELD const used, PERF widened to all three clone sites; 1 refuted (no "42 clauses" claim existed); 1 TODO(port), 1 PERF(port))
 - `query/typecheck/monad.rs` — `7bbd619` (line 90; `T<A> = Result<A, Doc>` + explicit `&mut TypecheckState`, FnOnce for unevaluated actions; TypecheckState's 17 fields, TcOpts/TcEnv/TcMode, initialTypecheckState, freshTyVar*, mkWild, the error helpers; A PASS WITH MINOR / B PASS WITH MINOR — 4 phantom RULEBOOK cites replaced with the real authorities, the false "every T-returning fn takes &mut" claim fixed, the HashSet-order divergence promoted to a TODO owned by row 92, the ToRtsType 'static capture contract added for rows 91/92; 1 refuted (:826 is :828); 3 TODO(port))
+- `database/types.rs` — `f1aa12e` (line 104; the data-model hub: `Writing`/`WriteState` (row 34's merged lock) + `wr_state_changed` since row 112, `Env`'s 42 fields, `DB`/`DbLifecycle` (row 26's split), the closed `SomeDatabaseOps`/`Storage` dispatchers; 2 TODO + 3 INVENTORY-BUG-CANDIDATE; reviews + fix round)
+- `database/write/queue.rs` — `2db2dfd` (line 105; the write queue: `Mutex<WriteQueueState>` + Condvar, enqueue/reserve/commit accounting, the materializer's interim `panic_any` image, the memory check; row 35's sketch DIVERGED/flagged; 2 TODO + 1 IBC + 2 BUG; reviews + fix round)
+- `database/open.rs` — `39c2cde` (line 111; 2716 lines — the DB lifecycle state machine: withOpenDatabase family, newDB/acquireDB/releaseDB, schema_updated, ACL slices, setupSchema/SetupWriting, asyncOpenDB; review A caught 2 CRITICALs — release_db's concurrent re-acquire race and commit_schema_update's always-failing Arc::try_unwrap schema swap — plus the warden-shutdown Opening livelock; review B obedient; 12/12 fix round + coordinator follow-ups; 6 TODO + 6 IBC; also the row-112 seams `read_database_with_db` + `From<DefineBatchError>` and the `wr_state_changed` construction site)
+- `database/write/batch.rs` — `75cd2b9` (line 112; 1427 lines — syncWriteDatabase/syncWriteContentDatabase/writeDatabase, validateWriteContent's four exact messages, reallyWriteBatch's rename/ownership/two-phase commit, deDupBatch's snapshot + double subst; row 34's blocking-peek divergence flagged ×3, mock-mode UAF as BUG, lost rename/commit overlap as PERF; A PARTIAL (Memory self-deadlock fixed) / B PASS WITH MINOR (cites); `todos=0`, BUG 1, PERF 2, IBC 3)
 - `util/trace.rs` — `c95868e` (line 84; `Listener` as ONE erased `dyn Any` sink + `combine`/`Default`, `listener`/`recorder`/`notify`, and the `Expect` algebra with the `expect` matcher over mpsc + VecDeque; A PARTIAL / B PARTIAL — 4 majors applied: the row-116 divergence flag, the STM rollback window at 4 notify sites, the `A: Clone` bound (with `expect` split into a bound-free impl), and the SIBLING-UNIT CONTRACTS block; 1 refuted (the "row 79/80" cite challenge — both are manifest units); 1 PERF(port), 1 INVENTORY-BUG-CANDIDATE, 0 TODO; rustc -D warnings + rustfmt clean)
 
-### 4.2 Immediate next-unit orientation (row 93 — NEXT UP)
+### 4.2 Immediate next-unit orientation (row 113 — NEXT UP)
 
-**Row 93**: `glean/db/Glean/Query/Prune.hs` (270 lines) →
-`rust/glean-db/src/query/prune.rs`. Orientation only — brief it fresh per
-§3.1.
+**Row 113**: `glean/hs/Glean/RTS/Constants.hs` (17 lines) →
+`rust/glean-core/src/rts/constants.rs`. Orientation only — brief it fresh
+per §3.1.
 
-- ONE export: `pruneDerivations :: (PredicateId -> Bool) -> HashMap
-  PredicateId PredicateDetails -> HashMap PredicateId PredicateDetails`
-  (:31-35) — drop every derivation branch that cannot succeed given what is
-  stored.
-- Private: `prune` (:106, TypecheckedQuery -> Maybe TypecheckedQuery),
-  `renumberVars` (:211), plus the graph/state helpers. The State monad
-  (Control.Monad.State) and `Data.Graph` are the two structures to pin
-  before drafting: preserve traversal order, not just the resulting set.
-- Consumes row 92's `tcQueryDeps`, rows 87/88's term vocabulary
-  (TcPat/TcTerm/TcStatement/TcQuery/TypecheckedQuery) and row 89's
-  PredicateDetails.
-- Wiring: `pub mod prune;` in `rust/glean-db/src/query.rs` (it currently
-  declares thrift/codegen/typecheck).
-- Order after 93: 94 (`RTS/Foreign/Query.hs`), 95 (`Query/Transform.hs`),
-  98 (`Database/Env.hs`), 104 (the closed Storage enum + the `!Send`
-  decision), 105, 117, 125, 148, 177.
+- ONE export: `firstAnonId :: Int64` (:12-14), the anonymous-fact boundary,
+  value `0x4000000000000000` ("50% of the positive Id range"). Port as
+  `pub const FIRST_ANON_ID: i64 = 0x4000_0000_0000_0000;` (Rust const naming,
+  the source's value verbatim; the type is `Int64`, not `Fid`).
+- Consumers (grep `firstAnonId` across the tree before drafting): the write
+  side (JSON facts / `Write/JSON.hs` row 115) is the documented one; the RTS
+  side may have none in OSS. No inventory row governs a plain constant
+  (confirm with the §5 grep).
+- Wiring: append `pub mod constants;` to `rust/glean-core/src/rts.rs`; the
+  crate-root scaffolding is already shipped (`pub mod rts;`).
+- This is a near-zero-risk unit; the next substantive one is row 114
+  (`RTS/Foreign/JSON.hs`), then row 115 (`Write/JSON.hs`) and row 116
+  (`Database/Writes.hs`, the writer thread consuming row 112).
 
 ## 5. Operational lessons (behavior-changing; carried forward)
 
