@@ -469,15 +469,18 @@ pub fn enqueue_batch_descriptor_with_result_handling(
     descriptor: &thrift::BatchDescriptor,
     // `async` (:57) — a Rust keyword, hence `is_async` (DIVERGENCES 2).
     is_async: bool,
-) -> Result<MVar<Result<Subst, Box<dyn Error + Send + Sync>>>, EnqueueWriteError> {
+) -> Result<MVar<Result<Subst, Arc<dyn Error + Send + Sync>>>, EnqueueWriteError> {
     // `onComplete` (:62-70). The result type is the WriteJob completion
-    // image: `Either SomeException Subst` -> `Result<Subst, Box<dyn Error +
-    // Send + Sync>>` (types.rs TYPE-MAPPING TRUTH).
+    // image: `Either SomeException Subst` -> `Result<Subst, Arc<dyn Error +
+    // Send + Sync>>` (types.rs DIVERGENCES 6, the row-116 SIBLING-UNIT
+    // SEAM: the error leg is a SHARED handle, and the callback BORROWS the
+    // value — the source's one immutable `Either` is also read by the wait
+    // slot and by `pollBatch`'s rethrow, Writes.hs:137/:358).
     let on_complete = {
         // `location = Thrift.batchDescriptor_location descriptor` (:61);
         // the closure owns its copy (the source shares the binding).
         let location = descriptor.location.clone();
-        move |result: Result<Subst, Box<dyn Error + Send + Sync>>| {
+        move |result: &Result<Subst, Arc<dyn Error + Send + Sync>>| {
             if is_async {
                 match result {
                     Err(exc) => {
@@ -564,11 +567,15 @@ pub fn enqueue_batch_descriptor_with_result_handling(
             // WriteContent + Send>`. Interim image: `throwIO` = `panic_any`
             // carrying the boxed error as the payload; the writer's tryAll
             // image (catch_unwind + payload downcast to `Box<dyn Error +
-            // Send + Sync>`) rebuilds the job's `Left`. Settle the field
-            // image (fallible closure, or a catch protocol at the writer,
-            // row 116) together with rows 71/104 when WriteJob becomes
-            // constructible. The OSS DefaultParser rejects every location,
-            // so this arm is the COMMON path for async descriptor writes.
+            // Send + Sync>`) rebuilds the job's `Left`. The CATCH half is
+            // now settled by row 116: `writes.rs`'s writer loop wraps
+            // `execute` in that `catch_unwind` and feeds the recovered value
+            // to `done` (its DIVERGENCES 2). What remains open here is only
+            // the FIELD image (a fallible closure instead of `Box<dyn
+            // FnOnce() -> WriteContent + Send>`) with rows 71/104, when
+            // WriteJob becomes constructible. The OSS DefaultParser rejects
+            // every location, so this arm is the COMMON path for async
+            // descriptor writes.
             Err(exc) => std::panic::panic_any(Box::new(exc) as Box<dyn Error + Send + Sync>),
         }
     };
@@ -620,9 +627,11 @@ pub fn enqueue_write(
     size: i64,
     opt_schema_id: Option<&thrift::SchemaId>,
     check_queue_size: bool,
-    on_complete: impl FnOnce(Result<Subst, Box<dyn Error + Send + Sync>>) + Send,
+    // SIBLING-UNIT SEAM (row 116): the callback BORROWS the shared
+    // completion value and the error leg is `Arc` — types.rs DIVERGENCES 6.
+    on_complete: impl FnOnce(&Result<Subst, Arc<dyn Error + Send + Sync>>) + Send,
     write_content: impl FnOnce() -> WriteContent + Send,
-) -> Result<MVar<Result<Subst, Box<dyn Error + Send + Sync>>>, EnqueueWriteError> {
+) -> Result<MVar<Result<Subst, Arc<dyn Error + Send + Sync>>>, EnqueueWriteError> {
     // `start <- beginTick 1` (:88) — the latency anchor the writer subtracts
     // from its end time (Writes.hs:119-121).
     let start: Point = begin_tick(1);

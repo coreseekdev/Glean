@@ -80,6 +80,14 @@
 //! holds Queue.hs and Batch.hs only), so write.rs is Rust-only scaffolding
 //! at that level, owned by row 105 — its area's first shipped file (the
 //! backup.rs precedent).
+//!
+//! ROW 116'S WIRING CONTRACT — CONSUMED (row 116 shipped
+//! src/database/writes.rs): Writes.hs is a DIRECT child of Database/, so the
+//! append is the one-line `pub mod writes;` (the row-58 shape, no
+//! intermediate directory module) and Writes.hs exports no submodules. The
+//! `writes` module is distinct from the row-105 `write` directory module
+//! (Database/Write/Queue.hs): two source files, two modules, both bound
+//! here.
 
 pub mod meta;
 pub mod open; // ROW 111'S WIRING CONTRACT — CONSUMED (unit 111 shipped src/database/open.rs)
@@ -139,8 +147,18 @@ pub mod types;
 // src/database/write.rs, which declares `pub mod queue;`.
 pub mod write;
 
-// Coverage: sixteen `pub mod` lines — meta.rs (row 48, the area's first
-// shipped file), catalog.rs (row 49's directory module, which declares
+// glean/db/Glean/Database/Writes.hs -> src/database/writes.rs (manifest
+// line 116). Row 116's append — the writer loop plus the ten other exports
+// (the four enqueue entry points, two polls, the stats/delete helpers and the
+// two batch-size helpers) over the row-105 queue. A DIRECT child of this
+// directory module (the source is `Database/Writes.hs`, not
+// `Database/Write/...`), so the line is the row-58 `pub mod storage;` shape;
+// Writes.hs exports no submodules.
+pub mod writes;
+
+// Coverage: eighteen `pub mod` lines — meta.rs (row 48, the area's first
+// shipped file), open.rs (row 111's port of Open.hs), catalog.rs (row 49's
+// directory module, which declares
 // `pub mod filter;`), repo.rs (row 52's port of Repo.hs), exception.rs
 // (row 53's port of Exception.hs), acl_config.rs (row 55's port of
 // ACLConfig.hs), backup.rs (row 56's directory module, which declares
@@ -151,18 +169,20 @@ pub mod write;
 // (row 66's directory module, which declares `pub mod compute_ids;`),
 // trace.rs (row 73's port of Trace.hs), acl_knobs.rs (row 76's port of
 // github/Database/AclKnobs.hs), config.rs (row 85's port of
-// Database/Config.hs), types.rs (row 104's port of Database/Types.hs) and
+// Database/Config.hs), types.rs (row 104's port of Database/Types.hs),
 // write.rs (row 105's directory module, which declares `pub mod queue;` for
-// the Write/Queue.hs port) —
+// the Write/Queue.hs port) and writes.rs (row 116's port of Writes.hs) —
 // and nothing else: no re-exports (each submodule is its own facade).
 // Row 49's, row 52's, row 53's, row 55's, row 56's, row 58's, row 59's,
-// row 60's, row 62's, row 66's, row 73's, row 76's, row 85's, row 104's and
-// row 105's appends are now CONSUMED (past tense above).
+// row 60's, row 62's, row 66's, row 73's, row 76's, row 85's, row 104's,
+// row 105's, row 111's and row 116's appends are now CONSUMED (past tense
+// above).
 //
 // Marker breakdown (closed set — zero of every class): no port todos (the
 // row-49, row-52, row-53, row-55, row-56, row-58, row-59, row-60, row-62,
-// row-66, row-73, row-76, row-85, row-104 and row-105 wiring is complete; all
-// sixteen `pub mod` lines exist), no source-defect reproductions (no
+// row-66, row-73, row-76, row-85, row-104, row-105, row-111 and row-116 wiring is
+// complete; all eighteen `pub mod` lines exist), no source-defect
+// reproductions (no
 // Haskell source), no performance deferrals (the declarations are not
 // runtime code), no inventory divergence (no
 // inventory row can govern a file with no Haskell counterpart: the

@@ -343,10 +343,17 @@
 // Write (Types.hs:158-161):
 //   writeWait   :: MVar (Either SomeException Subst)
 //                                         -> MVar<Result<Subst,
-//                                            Box<dyn Error + Send + Sync>>>
+//                                            Arc<dyn Error + Send + Sync>>>
 //                                            (the SAME MVar as the
 //                                            WriteJob's `write_done`;
-//                                            Writes.hs:431-436)
+//                                            Writes.hs:431-436). SIBLING-UNIT
+//                                            SEAM (row 116): `Arc`, not the
+//                                            note-5 `Box` — the value is
+//                                            read by Writes.hs:342/:412 and
+//                                            rethrown at :358, so ONE
+//                                            immutable error value is shared
+//                                            by the writer, the slot and the
+//                                            poller.
 //   writeTimeout :: TimePoint             -> Instant
 //
 // WriteContent (:164-167):
@@ -360,14 +367,17 @@
 //                                            WriteContent + Send>
 //   writeDone   :: MVar (Either SomeException Subst)
 //                                         -> MVar<Result<Subst,
-//                                            Box<dyn Error + Send + Sync>>>
+//                                            Arc<dyn Error + Send + Sync>>>
 //                                            (producer side of the same
-//                                            slot; Queue.hs:91/:114/:132)
+//                                            slot; Queue.hs:91/:114/:132;
+//                                            SIBLING-UNIT SEAM row 116)
 //   writeStart  :: Point                  -> Point
 //   writeOnComplete :: Either SomeException Subst -> IO ()
-//                                         -> Box<dyn FnOnce(Result<Subst,
-//                                            Box<dyn Error + Send + Sync>>)
-//                                            + Send>
+//                                         -> Box<dyn FnOnce(&Result<Subst,
+//                                            Arc<dyn Error + Send + Sync>>)
+//                                            + Send>  (BORROWS the shared
+//                                            completion value — SIBLING-UNIT
+//                                            SEAM row 116, DIVERGENCES 6)
 //   writeCheckpoint :: IO ()              -> Box<dyn FnOnce() + Send>
 //
 // WriteQueue (:186-196) — rows 35/36 merge the queue and the four counters
@@ -557,7 +567,10 @@
 //      analogue; the Rust box only holds `std::error::Error` values. This
 //      is the same lossy image every shipped unit uses (DbError::Other,
 //      BackendError::Other, LogDerivationResult), and it is exact for
-//      every exception this tree raises.
+//      every exception this tree raises. ONE exception: the write
+//      completion slot's error leg is `Arc<dyn Error + Send + Sync>`
+//      instead of a `Box` — see DIVERGENCES 6 (the row-116 seam; the box
+//      cannot be shared between the writer, the slot and the poller).
 //   6. `MVar` AS A LOCK. `envDbSchemaCache :: MVar DbSchemaCache` is not a
 //      communication slot: Schema.hs:324 `readMVar` and Schema.hs:335 /
 //      Open.hs:598 `modifyMVar_` use it as a mutex, i.e. the unit-102
@@ -629,6 +642,19 @@
 //      row (`Mutex<State>` for the multi-variable transaction + Condvar),
 //      not a RUNBOOK standing fact (RUNBOOK.md:59 lists only Int, thrift,
 //      Set and Map).
+//   6. SIBLING-UNIT SEAM (row 116, rust/glean-db/src/database/writes.rs):
+//      the completion payload's error leg is `Arc<dyn Error + Send + Sync>`,
+//      NOT note 5's `Box`. `Either SomeException Subst` is one immutable
+//      value with three observers — `writeOnComplete` (Writes.hs:126), the
+//      `writeDone` slot (:137) and `pollBatch`'s rethrow (:358) — plus the
+//      stats snapshot's non-consuming `tryReadMVar` (:412), and `Subst` is
+//      not `Clone`, so the `Ok` leg cannot be copied out. The `Arc` makes
+//      the error leg shareable (cheap clone, `downcast_ref` for the Retry
+//      classification at :349) while note 5's image stays exact for every
+//      other `SomeException` site in this file (`JanitorException`,
+//      `derivation_error`, the `with_storage_for` legs). Consequently
+//      `WriteJob.write_on_complete` takes `&Result<...>`: it borrows the
+//      shared value instead of the source's non-existent ownership split.
 //
 // ---------------------------------------------------------------------------
 // MARKERS: two port todos (the Env !Send decision; the RateLimiterMap
@@ -1256,7 +1282,17 @@ pub struct Write {
     /// [`MVar`] is a shared, `Clone` handle. Read (never consumed) by
     /// `readMVar`/`tryReadMVar` (Writes.hs:342/:412), hence the
     /// closure-based read on [`MVar`].
-    pub write_wait: MVar<Result<Subst, Box<dyn Error + Send + Sync>>>,
+    ///
+    /// SIBLING-UNIT SEAM (row 116 — the same amendment as
+    /// `WriteJob.write_done`): the error payload is
+    /// `Arc<dyn Error + Send + Sync>` rather than the TRANSLATION NOTES 5
+    /// `Box`, because the source's `Either SomeException Subst` is ONE
+    /// immutable value observed by three parties — `writeOnComplete`
+    /// (Writes.hs:126), the wait slot (:137) and `pollBatch`'s rethrow
+    /// (:358) — and `Subst` is not `Clone`, so the error leg must be a
+    /// shared handle. Display/debug parity is unchanged: the `Err` leg is
+    /// only ever formatted, never moved.
+    pub write_wait: MVar<Result<Subst, Arc<dyn Error + Send + Sync>>>,
 
     /// `writeTimeout :: TimePoint` (:160).
     pub write_timeout: Instant,
@@ -1294,14 +1330,23 @@ pub enum WriteJob {
         /// producer side of the completion slot (`tryPutMVar`,
         /// Writes.hs:137), and the same shared [`MVar`] that the caller
         /// stores in `Write.write_wait` (Writes.hs:431-436).
-        write_done: MVar<Result<Subst, Box<dyn Error + Send + Sync>>>,
+        ///
+        /// SIBLING-UNIT SEAM (row 116): `Arc` on the error leg — see
+        /// [`Write::write_wait`].
+        write_done: MVar<Result<Subst, Arc<dyn Error + Send + Sync>>>,
 
         /// `writeStart :: Point` (:175).
         write_start: Point,
 
         /// `writeOnComplete :: Either SomeException Subst -> IO ()`
-        /// (:176) — the action run when the write completes.
-        write_on_complete: Box<dyn FnOnce(Result<Subst, Box<dyn Error + Send + Sync>>) + Send>,
+        /// (:176) — the action run when the write completes. It BORROWS the
+        /// completion value (SIBLING-UNIT SEAM, row 116): the source's
+        /// immutable `Either` is shared with the wait slot and with
+        /// `pollBatch`'s rethrow, so the callback must not consume it. A
+        /// throw out of it is the source defect Writes.hs:126 reproduces
+        /// (the counters and the slot are skipped; see queue.rs).
+        write_on_complete:
+            Box<dyn FnOnce(&Result<Subst, Arc<dyn Error + Send + Sync>>) + Send>,
     },
 
     /// 'WriteCheckpoint' (:179-183).
@@ -1884,14 +1929,20 @@ impl<T> MVar<T> {
         self.0.filled.notify_all();
     }
 
-    /// 'tryPutMVar' — non-blocking; `true` iff the value was stored. A
-    /// contended lock yields `false` (the try-lock contract: never waits).
+    /// 'tryPutMVar' — `true` iff the value was stored.
+    ///
+    /// SIBLING-UNIT SEAM (row 116; amended from the row-104 image): the
+    /// state lock is taken with the BLOCKING `lock`, not `try_lock`. The
+    /// source `tryPutMVar` fails only when the slot is FULL; it has no
+    /// contention case (MVars are single atomic cells), so a `try_lock`
+    /// failure must not be reported as `false` — the writer's `done` puts
+    /// the completion value exactly once, and a false return during a
+    /// concurrent `read_timeout` (which holds this same lock while parked on
+    /// an empty slot) would drop the value forever (the client would retry
+    /// into `UnknownBatchHandle`). Waiting for the cell is the faithful
+    /// image; `false` now means only `is_some()`.
     pub fn try_put(&self, value: T) -> bool {
-        let mut state = match self.0.state.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return false,
-        };
+        let mut state = lock(&self.0.state);
         if state.is_some() {
             false
         } else {
