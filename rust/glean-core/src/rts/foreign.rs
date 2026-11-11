@@ -24,6 +24,7 @@ pub mod bytecode;
 pub mod define;
 pub mod fact_set;
 pub mod inventory;
+pub mod json;
 pub mod lookup;
 pub mod lookup_cache;
 pub mod ownership;
